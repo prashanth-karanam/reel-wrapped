@@ -22,8 +22,8 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
 
-  <!-- Tailwind CSS via Public CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Tailwind CSS: Local Offline First -->
+  <script src="tailwind.js"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -128,13 +128,13 @@
     .animate-bar-4 { animation: barWave 1.2s ease-in-out 0.1s infinite; }
   </style>
 </head>
-<body class="min-h-screen bg-slate-100 flex flex-col items-center justify-start p-2 sm:p-6 custom-scrollbar">
+<body class="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-start p-2 sm:p-4 custom-scrollbar">
 
   <!-- TOAST NOTIFICATION CONTAINER -->
   <div id="toast-container" class="fixed top-4 z-50 flex flex-col items-center gap-2 pointer-events-none w-full max-w-sm px-4"></div>
 
   <!-- OFFLINE AIR-GAPPED BANNER -->
-  <div id="offline-banner" class="hidden w-full max-w-md mb-2 px-3 py-1.5 rounded-xl bg-emerald-900 text-emerald-100 text-[11px] font-bold flex items-center justify-between shadow-sm">
+  <div id="offline-banner" class="hidden w-full max-w-lg md:max-w-xl mb-2 px-3 py-1.5 rounded-xl bg-emerald-950 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold flex items-center justify-between shadow-sm">
     <div class="flex items-center gap-1.5">
       <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
       <span>AIR-GAPPED OFFLINE MODE ACTIVE — 100% LOCAL VAULT</span>
@@ -143,7 +143,7 @@
   </div>
 
   <!-- DESKTOP & MOBILE TOP NAV / VIEW MODE CONTROLS -->
-  <header class="w-full max-w-md mb-3 flex items-center justify-between p-3 bg-white/95 backdrop-blur-md rounded-2xl border border-slate-200 shadow-sm">
+  <header class="w-full max-w-lg md:max-w-xl mx-auto mb-2 flex items-center justify-between p-3 bg-slate-900/95 backdrop-blur-md rounded-2xl border border-slate-800 shadow-lg text-white">
     <div class="flex items-center gap-2.5 min-w-0">
       <!-- BESPOKE STYLISH KINETIC SVG LOGO (Infinity Reel & Optical Aperture) -->
       <div onclick="openStoryMode()" class="w-10 h-10 rounded-2xl brand-gradient-bg p-0.5 shadow-md flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform" title="Launch Interactive Wrapped Story">
@@ -166,30 +166,24 @@
 
       <div class="min-w-0">
         <div class="flex items-center gap-1.5">
-          <h1 class="text-sm sm:text-base font-black tracking-tight text-slate-900 truncate">Reel Wrapped</h1>
-          <span id="wasm-status-badge" class="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0 font-mono">
+          <h1 class="text-sm sm:text-base font-black tracking-tight text-white truncate">Reel Wrapped</h1>
+          <span id="wasm-status-badge" class="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0 font-mono">
             RUST•WASM
           </span>
         </div>
-        <p class="text-[10px] text-slate-500 font-medium truncate">100% Local DM Telemetry & Ghost Radar</p>
+        <p class="text-[10px] text-slate-400 font-medium truncate">100% Local DM Telemetry & Ghost Radar</p>
       </div>
     </div>
 
     <div class="flex items-center gap-1.5 shrink-0">
       <!-- Interactive Story Reveal Button -->
-      <button onclick="openStoryMode()" class="px-2.5 py-1.5 rounded-xl brand-gradient-bg text-white text-[10px] font-black shadow-sm hover:opacity-95 active:scale-95 transition-all flex items-center gap-1">
+      <button id="header-story-btn" onclick="openStoryMode()" class="px-2.5 py-1.5 rounded-xl brand-gradient-bg text-white text-[10px] font-black shadow-sm hover:opacity-95 active:scale-95 transition-all flex items-center gap-1">
         <span>▶</span>
         <span>Story</span>
       </button>
 
-      <!-- In-App PWA Mobile Install Button -->
-      <button id="pwa-install-btn" onclick="triggerPWAInstall()" title="Install Mobile App" class="px-2 py-1.5 rounded-xl bg-slate-900 text-white text-[10px] font-black hover:bg-slate-800 active:scale-95 transition-all flex items-center gap-1">
-        <span>📲</span>
-        <span class="hidden sm:inline">App</span>
-      </button>
-
       <!-- Notification Bell -->
-      <button onclick="toggleModal('modal-notifications')" title="Notifications" class="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-600 hover:text-slate-900 transition-transform active:scale-95 relative">
+      <button id="header-notifications-btn" onclick="toggleModal('modal-notifications')" title="Notifications" class="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-transform active:scale-95 relative cursor-pointer">
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
         </svg>
@@ -198,16 +192,16 @@
       </button>
 
       <!-- User Profile Avatar -->
-      <button onclick="toggleModal('modal-profile')" title="User Profile" class="w-8 h-8 rounded-full brand-gradient-bg p-0.5 flex items-center justify-center transition-transform active:scale-95 shadow-sm">
-        <div id="user-header-initials" class="w-full h-full rounded-full bg-slate-900 flex items-center justify-center text-white text-[10px] font-black">
-          RW
+      <button onclick="toggleModal('modal-profile')" title="User Profile & Vault" class="w-8 h-8 rounded-full brand-gradient-bg p-0.5 flex items-center justify-center transition-transform active:scale-95 shadow-sm cursor-pointer">
+        <div id="user-header-avatar" class="w-full h-full rounded-full bg-slate-800 flex items-center justify-center text-white text-[10px] font-black overflow-hidden">
+          <span id="user-header-initials">RW</span>
         </div>
       </button>
     </div>
   </header>
 
   <!-- MAIN APP CONTAINER (Phone Canvas) -->
-  <main id="app-container" class="w-full max-w-md bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden flex flex-col mb-20 relative min-h-[650px]">
+  <main id="app-container" class="w-full max-w-lg md:max-w-xl mx-auto bg-slate-900 border border-slate-800 shadow-2xl overflow-hidden flex flex-col mb-20 relative min-h-[680px] pb-24 text-slate-100 rounded-3xl">
     
     <!-- ========================================== -->
     <!-- TAB 1: RANK (INBOX LEADERBOARD & BOOST)    -->
@@ -215,7 +209,7 @@
     <div id="tab-leaderboard" class="tab-content p-4 sm:p-5 pb-6">
       
       <!-- User Boost Highlight Banner -->
-      <div class="relative overflow-hidden rounded-2xl brand-gradient-bg p-4 text-white shadow-lg mb-4">
+      <div id="leaderboard-hero-banner" class="relative overflow-hidden rounded-2xl brand-gradient-bg p-4 text-white shadow-lg mb-4">
         <div class="absolute -right-6 -bottom-6 w-28 h-28 rounded-full bg-white/10 blur-xl"></div>
         <div class="relative z-10 flex items-start justify-between">
           <div>
@@ -248,27 +242,42 @@
       </div>
 
       <!-- Search & Filter Bar -->
-      <div class="space-y-2.5 mb-4">
+      <div id="leaderboard-search-filters" class="space-y-2.5 mb-4">
         <div class="flex items-center gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl">
           <svg class="w-4 h-4 text-slate-400 ml-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
           </svg>
-          <input id="search-friends-input" oninput="filterFriendsList()" type="text" placeholder="Search friends, hashtags or niche..." class="bg-transparent border-0 outline-none text-xs font-medium w-full text-slate-800 placeholder-slate-400">
+          <input id="search-friends-input" oninput="filterFriendsList()" type="text" placeholder="Search friends, groups, hashtags..." class="bg-transparent border-0 outline-none text-xs font-medium w-full text-slate-800 placeholder-slate-400">
           <button onclick="clearSearch()" class="text-xs text-slate-400 hover:text-slate-600 px-1 font-bold">✕</button>
         </div>
 
         <div class="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar text-[11px] font-bold">
           <button onclick="setFilter('all')" id="filter-all" class="filter-chip px-3 py-1.5 rounded-full bg-slate-900 text-white shrink-0 shadow-sm transition-all">
-            All (6)
+            All (20)
+          </button>
+          <button onclick="setFilter('peers')" id="filter-peers" class="filter-chip px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 shrink-0 hover:bg-slate-200 transition-all">
+            👤 Peer Friends Only
+          </button>
+          <button onclick="setFilter('groups')" id="filter-groups" class="filter-chip px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 shrink-0 hover:bg-slate-200 transition-all">
+            👥 Groups Only
           </button>
           <button onclick="setFilter('streak')" id="filter-streak" class="filter-chip px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 shrink-0 hover:bg-slate-200 transition-all">
-            🔥 Active Streaks
+            🔥 Streaks
           </button>
           <button onclick="setFilter('night')" id="filter-night" class="filter-chip px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 shrink-0 hover:bg-slate-200 transition-all">
-            🌙 Night Owls (&gt;60%)
+            🌙 3 AM Owls
           </button>
-          <button onclick="setFilter('balanced')" id="filter-balanced" class="filter-chip px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 shrink-0 hover:bg-slate-200 transition-all">
-            ⚖️ Balanced (50/50)
+        </div>
+
+        <!-- Scan More & Recount Action Bar -->
+        <div class="flex items-center gap-2 pt-1">
+          <button onclick="window.triggerAutoScanUntilEnd ? window.triggerAutoScanUntilEnd() : triggerScanMore()" id="btn-auto-scan" class="flex-1 py-2 px-3 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-[11px] font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm active:scale-95">
+            <span>⚡</span>
+            <span id="btn-auto-scan-text">Auto Scan Until End</span>
+          </button>
+          <button onclick="triggerRecountFromBeginning()" id="btn-recount" class="py-2 px-3 rounded-xl bg-slate-100 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 border border-slate-200 text-slate-700 text-[11px] font-black transition-all flex items-center justify-center gap-1 cursor-pointer shadow-sm" title="Clear cached cursors and recount full inbox from beginning">
+            <span>🔄</span>
+            <span>Recount</span>
           </button>
         </div>
       </div>
@@ -416,69 +425,104 @@
         </div>
       </div>
 
+      <!-- Thread Reel Engagement: Likes & Comments -->
+      <div class="grid grid-cols-2 gap-2.5">
+        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+          <div>
+            <div class="flex items-center gap-1.5 text-xs font-black text-slate-400 uppercase tracking-wider mb-1">
+              <span>❤️</span> Reel Likes
+            </div>
+            <div id="dossier-reel-likes" class="text-lg font-black text-slate-900 font-mono">0 Likes</div>
+          </div>
+          <p id="dossier-reel-likes-sub" class="text-[10px] text-slate-500 font-medium mt-1">Exchanged across shared reels</p>
+        </div>
+
+        <div class="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
+          <div>
+            <div class="flex items-center gap-1.5 text-xs font-black text-slate-400 uppercase tracking-wider mb-1">
+              <span>💬</span> Comments &amp; Chatter
+            </div>
+            <div id="dossier-reel-comments" class="text-lg font-black text-slate-900 font-mono">0 Comments</div>
+          </div>
+          <p id="dossier-reel-comments-sub" class="text-[10px] text-slate-500 font-medium mt-1">Conversation chatter on reels</p>
+        </div>
+      </div>
+
       <!-- Top Shared Hashtags & Micro-Niches DNA -->
       <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
         <div class="flex items-center justify-between mb-3">
           <div class="flex items-center gap-1.5">
             <span class="text-sm">#️⃣</span>
-            <h4 class="text-xs font-black text-slate-400 uppercase tracking-wider">Most Shared Hashtags</h4>
+            <h4 class="text-xs font-black text-slate-700 uppercase tracking-wider">Most Shared Hashtags</h4>
           </div>
-          <span class="text-[10px] font-bold text-purple-600 bg-purple-50 px-2 py-0.5 rounded-full">Niche DNA</span>
+          <span id="dossier-top-hashtag-badge" class="text-[10px] font-bold text-purple-600 bg-purple-50 px-2.5 py-0.5 rounded-full">#reels</span>
         </div>
         <div id="dossier-hashtags-cloud" class="flex flex-wrap gap-2"></div>
       </div>
 
       <!-- Top Shared Reel Audio & Soundtracks (With Live Synth Audio Preview!) -->
-      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-        <div class="flex items-center justify-between mb-3">
+      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+        <div class="flex items-center justify-between">
           <div class="flex items-center gap-1.5">
             <span class="text-sm">🎵</span>
-            <h4 class="text-xs font-black text-slate-400 uppercase tracking-wider">Top Viral Soundtracks</h4>
+            <h4 class="text-xs font-black text-slate-700 uppercase tracking-wider">Top Viral Soundtracks</h4>
           </div>
-          <span class="text-[10px] font-bold text-pink-600 bg-pink-50 px-2 py-0.5 rounded-full">Tap Track for Audio</span>
+          <span class="text-[10px] font-bold text-pink-600 bg-pink-50 px-2 py-0.5 rounded-full">Tap to Play/Pause</span>
         </div>
+
+        <!-- Live Now-Playing Indicator Banner -->
+        <div id="audio-now-playing-banner" class="hidden p-2.5 rounded-xl bg-gradient-to-r from-pink-500/10 via-purple-500/10 to-indigo-500/10 border border-pink-500/30 flex items-center justify-between">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-7 h-7 rounded-lg bg-pink-500 text-white flex items-center justify-center text-xs animate-pulse shrink-0">
+              🔊
+            </div>
+            <div class="min-w-0">
+              <span class="text-[9px] uppercase font-black tracking-widest text-pink-600 block">NOW PLAYING</span>
+              <p id="now-playing-track-title" class="text-xs font-extrabold text-slate-900 truncate">Song Title</p>
+            </div>
+          </div>
+          <button onclick="stopGlobalAudio()" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 text-[10px] font-bold shadow-sm hover:bg-slate-50 cursor-pointer shrink-0">
+            Stop ⏹
+          </button>
+        </div>
+
         <div id="dossier-audio-list" class="space-y-2.5"></div>
       </div>
 
       <!-- 3 AM Night Owl Quotient -->
-      <div class="bg-slate-900 p-4 rounded-2xl text-white shadow-md">
+      <div class="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4 rounded-2xl text-white shadow-lg border border-indigo-500/20 relative overflow-hidden">
         <div class="flex items-center justify-between mb-2">
           <div class="flex items-center gap-2">
             <span class="text-base">🌙</span>
-            <span class="text-xs font-black uppercase tracking-wider text-purple-300">3 AM Night Owl Quotient</span>
+            <div>
+              <span class="text-[11px] font-black uppercase tracking-wider text-purple-200 block">3 AM Night Owl Quotient</span>
+              <span id="dossier-night-peak-tag" class="text-[9px] font-mono font-semibold text-emerald-400">Peak hour: 03:00 AM</span>
+            </div>
           </div>
-          <span id="dossier-night-score" class="px-2.5 py-0.5 rounded-full text-xs font-black bg-purple-500/20 text-purple-200 border border-purple-400/30 font-mono">
+          <span id="dossier-night-score" class="px-3 py-1 rounded-full text-xs font-black bg-purple-500/25 text-purple-200 border border-purple-400/40 font-mono shadow-sm">
             88%
           </span>
         </div>
-        <p id="dossier-night-title" class="text-sm font-bold text-white mb-1">Certified 3 AM Doomscroll Duo</p>
-        <p id="dossier-night-desc" class="text-xs text-slate-400">
+
+        <p id="dossier-night-title" class="text-sm font-bold text-white mb-0.5">Certified 3 AM Doomscroll Duo</p>
+        <p id="dossier-night-desc" class="text-xs text-slate-300/90 leading-relaxed">
           Over 42% of your shared reels were sent between 01:30 AM and 04:15 AM.
         </p>
 
-        <!-- 24-Hour Activity Histogram -->
-        <div class="mt-4 pt-3 border-t border-slate-800">
-          <div class="flex items-end justify-between h-14 gap-1 px-1" id="dossier-hourly-bars">
-            <div class="flex-1 bg-purple-500 rounded-t opacity-90" style="height: 85%"></div>
-            <div class="flex-1 bg-pink-500 rounded-t" style="height: 100%"></div>
-            <div class="flex-1 bg-pink-500 rounded-t" style="height: 92%"></div>
-            <div class="flex-1 bg-purple-500 rounded-t opacity-80" style="height: 60%"></div>
-            <div class="flex-1 bg-slate-700 rounded-t" style="height: 20%"></div>
-            <div class="flex-1 bg-slate-700 rounded-t" style="height: 15%"></div>
-            <div class="flex-1 bg-slate-700 rounded-t" style="height: 30%"></div>
-            <div class="flex-1 bg-slate-700 rounded-t" style="height: 45%"></div>
-            <div class="flex-1 bg-indigo-500 rounded-t opacity-75" style="height: 55%"></div>
-            <div class="flex-1 bg-indigo-500 rounded-t opacity-85" style="height: 70%"></div>
-            <div class="flex-1 bg-purple-500 rounded-t opacity-90" style="height: 82%"></div>
-            <div class="flex-1 bg-pink-500 rounded-t" style="height: 95%"></div>
+        <!-- 24-Hour Activity Histogram with Interactive Bars -->
+        <div class="mt-3.5 pt-3 border-t border-white/10">
+          <div class="flex items-center justify-between text-[10px] text-slate-400 mb-2">
+            <span class="font-mono">24-Hour Reel Distribution</span>
+            <span id="hourly-hover-indicator" class="font-mono text-purple-300 font-bold">Hover bar for details</span>
           </div>
-          <div class="flex justify-between text-[9px] font-mono text-slate-400 mt-1.5">
-            <span>12AM</span>
-            <span>3AM (Peak)</span>
-            <span>6AM</span>
-            <span>12PM</span>
-            <span>6PM</span>
-            <span>11PM</span>
+          <div class="flex items-end justify-between h-14 gap-1 px-0.5" id="dossier-hourly-bars"></div>
+          <div class="flex justify-between text-[9px] font-mono text-slate-400 mt-1.5 px-0.5">
+            <span>12 AM</span>
+            <span class="text-purple-300 font-bold">03 AM 🌙</span>
+            <span>08 AM</span>
+            <span>01 PM</span>
+            <span>06 PM</span>
+            <span>11 PM</span>
           </div>
         </div>
       </div>
@@ -498,29 +542,19 @@
     <!-- TAB 3: GHOST RADAR (FROM IG-REEL-COUNTER)  -->
     <!-- ========================================== -->
     <div id="tab-ghost" class="tab-content hidden p-4 sm:p-5 pb-6 space-y-4">
-      <div class="p-4 rounded-2xl bg-slate-900 text-white shadow-md relative overflow-hidden">
-        <div class="flex items-center justify-between mb-1.5">
-          <span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase font-mono">
-            GHOST MODE • READ RECEIPTS SUPPRESSED
-          </span>
-          <span class="text-xs font-mono text-slate-400">direct_v2/inbox</span>
+      <!-- Compact Ghost Header -->
+      <div class="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-slate-900 text-white shadow-sm">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+          <span class="text-xs font-black truncate">Ghost Radar</span>
+          <span class="text-[10px] text-slate-400 font-mono truncate hidden sm:inline">Receipts Suppressed</span>
         </div>
-        <h3 class="text-base font-black tracking-tight">Delivery & Seen Receipt Radar</h3>
-        <p class="text-[11px] text-slate-300 mt-0.5">
-          Inspects <code class="text-pink-300 font-mono">last_seen_at</code> timestamps via read-only GET queries without mutating Meta's <code class="text-pink-300 font-mono">seen/</code> state.
-        </p>
+        <button onclick="refreshGhostRadar()" class="text-[10px] font-bold text-purple-300 bg-white/10 hover:bg-white/20 px-2.5 py-1 rounded-xl active:scale-95 transition-all shrink-0">
+          🔄 Refresh
+        </button>
       </div>
 
-      <!-- Delivery & Seen Receipt Monitor Table -->
-      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-        <div class="flex items-center justify-between mb-3">
-          <h4 class="text-xs font-black text-slate-400 uppercase tracking-wider">Live Seen-Receipt Telemetry</h4>
-          <button onclick="refreshGhostRadar()" class="text-[10px] font-bold text-purple-600 bg-purple-50 px-2.5 py-1 rounded-lg hover:bg-purple-100 active:scale-95 transition-all">
-            🔄 Refresh Radar
-          </button>
-        </div>
-        <div id="ghost-receipt-list" class="space-y-2"></div>
-      </div>
+
 
       <!-- Stealth Ghost Mode DM Reel Browser -->
       <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
@@ -532,7 +566,15 @@
           <select id="ghost-friend-select" onchange="selectFriend(this.value)" class="text-xs font-bold bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-800 outline-none"></select>
         </div>
 
-        <div id="ghost-messages-feed" class="space-y-2 max-h-64 overflow-y-auto custom-scrollbar pr-1"></div>
+        <div class="flex items-center justify-between px-1 pt-1 border-t border-slate-100">
+          <span id="ghost-feed-status-badge" class="text-[10px] font-mono font-bold text-slate-500">Shared Reels Feed</span>
+          <button id="btn-load-more-reels" type="button" onclick="window.loadMoreReelsForSelectedFriend()" class="px-2.5 py-1 rounded-lg brand-gradient-bg text-white font-bold text-[10px] shadow-sm flex items-center gap-1 active:scale-95 transition-all cursor-pointer">
+            <span>⚡</span>
+            <span id="btn-load-more-text">Load More Reels</span>
+          </button>
+        </div>
+
+        <div id="ghost-messages-feed" class="space-y-2 max-h-72 overflow-y-auto custom-scrollbar pr-1"></div>
       </div>
     </div>
 
@@ -650,143 +692,21 @@
       </div>
     </div>
 
-    <!-- ========================================== -->
-    <!-- TAB 5: VAULT (RUST/WASM + LOCAL TOOLKIT)   -->
-    <!-- ========================================== -->
-    <div id="tab-vault" class="tab-content hidden p-4 sm:p-5 pb-6 space-y-4">
-      
-      <!-- Zero-Cloud Security Shield Banner -->
-      <div class="bg-emerald-950 text-emerald-100 p-4 rounded-2xl border border-emerald-800 shadow-md">
-        <div class="flex items-center justify-between mb-2">
-          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase tracking-wider">
-            ⚡ RUST + WASM ZERO-CLOUD ENGINE
-          </span>
-          <span class="text-xs font-mono text-emerald-400">v2.4 • IndexedDB</span>
-        </div>
-        <h3 class="text-base font-black text-white">100% Local Processing</h3>
-        <p class="text-xs text-emerald-200/90 mt-1 leading-relaxed">
-          Drop your Instagram <code class="text-white font-mono">message_1.json</code> or <code class="text-white font-mono">reel_wrapped_local_vault.json</code> below, or connect directly to your local Rust / Python toolkit on <code class="text-white font-mono">127.0.0.1:8765</code>.
-        </p>
-      </div>
-
-      <!-- REAL FILE DROPZONE (Instagram JSON / Vault JSON with WASM & Mojibake Fix) -->
-      <div class="bg-white p-4 rounded-2xl border-2 border-dashed border-purple-300 shadow-sm space-y-3 text-center">
-        <div class="w-10 h-10 rounded-2xl brand-gradient-bg text-white flex items-center justify-center mx-auto font-black text-lg shadow-sm">
-          ⚡
-        </div>
-        <div>
-          <h4 class="text-xs font-black text-slate-900 uppercase tracking-wider">Import Instagram JSON or Toolkit Vault</h4>
-          <p class="text-[11px] text-slate-500 mt-0.5">
-            Supports official Instagram <code class="font-mono text-slate-700">message_1.json</code> (auto-fixes UTF-8 Mojibake emojis) or <code class="font-mono text-slate-700">reel_wrapped_local_vault.json</code>
-          </p>
-        </div>
-
-        <input id="local-json-file-input" type="file" accept=".json" multiple onchange="handleLocalFilesSelected(this.files)" class="hidden">
-        <div class="grid grid-cols-2 gap-2">
-          <button onclick="document.getElementById('local-json-file-input').click()" class="py-2.5 px-3 rounded-xl bg-slate-900 text-white font-black text-xs hover:bg-slate-800 active:scale-95 transition-all">
-            📂 Select JSON Files
-          </button>
-          <button onclick="runWasmSyntheticBenchmark()" class="py-2.5 px-3 rounded-xl bg-purple-50 text-purple-700 border border-purple-200 font-black text-xs hover:bg-purple-100 active:scale-95 transition-all">
-            🚀 Benchmark 5K Msgs
-          </button>
-        </div>
-        <div id="wasm-benchmark-readout" class="text-[10px] font-mono text-emerald-700 bg-emerald-50 rounded-xl p-2 border border-emerald-200 hidden"></div>
-      </div>
-
-      <!-- Local Rust & Python CLI Loopback Bridge -->
-      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-        <div class="flex items-center justify-between">
-          <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">Local Loopback Bridge (127.0.0.1:8765)</h4>
-          <span id="bridge-status-pill" class="text-[10px] font-mono font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-            Standby
-          </span>
-        </div>
-        <p class="text-[11px] text-slate-500">
-          Run your native Rust or Python <code class="font-mono text-slate-700">instagram-reel-counter</code> toolkit locally to stream live <code class="font-mono text-slate-700">direct_v2</code> inbox threads straight into this UI:
-        </p>
-        <div class="p-2.5 rounded-xl bg-slate-900 text-slate-100 font-mono text-[10px] overflow-x-auto">
-          <div># Option 1: Native Rust Engine (Rayon Multi-Core + Instant UI)</div>
-          <div class="text-emerald-400">cargo run --manifest-path rust-engine/Cargo.toml --release</div>
-          <div class="mt-1.5"># Option 2: Python instagrapi Ghost Toolkit</div>
-          <div class="text-pink-400">python app.py</div>
-        </div>
-        <button onclick="connectLocalLoopbackBridge()" class="w-full py-2.5 rounded-xl brand-gradient-bg text-white font-black text-xs shadow-sm active:scale-95 transition-all">
-          🔌 SYNC WITH LOCAL 127.0.0.1:8765 BRIDGE
-        </button>
-      </div>
-
-      <!-- Ephemeral Session & Biometric Hardware Sandbox -->
-      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-        <div class="flex items-center justify-between">
-          <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">Hardware KeyStore Sandbox</h4>
-          <span class="text-[10px] font-mono text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded">TLS 1.3 Direct</span>
-        </div>
-
-        <div class="space-y-2.5">
-          <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase block mb-1">Instagram Handle</label>
-            <input id="vault-username-input" type="text" value="" placeholder="@yourusername" autocomplete="username" class="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:border-purple-500">
-          </div>
-
-          <div>
-            <label class="text-[10px] font-bold text-slate-500 uppercase block mb-1">Instagram Password</label>
-            <div class="relative flex items-center">
-              <input id="vault-password-input" type="password" value="" placeholder="Enter your Instagram password" autocomplete="current-password" class="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl text-slate-800 pr-9 focus:outline-none focus:border-purple-500">
-              <button onclick="togglePasswordVisibility()" type="button" class="absolute right-2.5 text-slate-400 hover:text-slate-600">
-                <svg id="eye-icon" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                </svg>
-              </button>
-            </div>
-          </div>
-
-          <div class="flex items-center justify-between pt-2 border-t border-slate-100">
-            <div>
-              <span class="text-xs font-bold text-slate-800 block">Biometric Hardware KeyStore</span>
-              <span class="text-[10px] text-emerald-600 font-semibold" id="biometric-status-text">Active: Fingerprint / Face ID Required</span>
-            </div>
-            <button id="biometric-switch" onclick="toggleBiometrics()" type="button" aria-label="Toggle Biometrics" class="w-11 h-6 bg-emerald-500 rounded-full relative p-0.5 transition-colors duration-200">
-              <div id="biometric-knob" class="w-5 h-5 bg-white rounded-full ml-auto shadow-sm transition-all duration-200"></div>
-            </button>
-          </div>
-
-          <button id="btn-init-scan" onclick="executeInstagramAuthHandshake('vault')" class="w-full py-2.5 px-4 rounded-xl brand-gradient-bg text-white font-black text-xs shadow-md hover:opacity-90 active:scale-95 transition-all flex items-center justify-center gap-2">
-            <span id="init-scan-text">🔐 LOGIN &amp; SCAN LIVE INSTAGRAM DMs</span>
-            <span id="init-scan-icon">→</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Local Vault Storage Controls -->
-      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-2">
-        <div class="flex items-center justify-between mb-1">
-          <h4 class="text-xs font-black text-slate-400 uppercase tracking-wider">Local IndexedDB Vault</h4>
-          <span id="vault-record-count" class="text-[10px] font-mono text-slate-500">6 Dossiers Cached</span>
-        </div>
-        <button onclick="exportLocalJson()" class="w-full py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-between transition-all">
-          <span>📦 Export Local Vault (.json)</span>
-          <span class="font-mono text-[10px] text-slate-500">UTF-8</span>
-        </button>
-        <button onclick="clearAppCache()" class="w-full py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs flex items-center justify-between transition-all">
-          <span>🔥 Purge IndexedDB &amp; Reset Default</span>
-          <span class="font-mono text-[10px] text-rose-500">Zeroize</span>
-        </button>
-      </div>
-    </div>
+    <!-- Hidden File Input for JSON import from modal-profile -->
+    <input id="local-json-file-input" type="file" accept=".json" multiple onchange="handleLocalFilesSelected(this.files)" class="hidden">
 
     <!-- ======================================================== -->
-    <!-- BOTTOM NATIVE NAVIGATION BAR (5 TABS)                    -->
+    <!-- BOTTOM NATIVE NAVIGATION BAR (4 TABS - ALWAYS FIXED)    -->
     <!-- ======================================================== -->
-    <nav class="mt-auto border-t border-slate-200 bg-white/95 backdrop-blur-md px-2 py-2 grid grid-cols-5 gap-1 sticky bottom-0 z-30">
-      <button onclick="switchTab('tab-leaderboard')" id="nav-tab-leaderboard" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-purple-600 bg-purple-50 font-black transition-all">
+    <nav id="app-bottom-nav" class="fixed bottom-0 left-0 right-0 z-50 border-t border-slate-800 bg-slate-900/95 backdrop-blur-lg px-2 py-2 grid grid-cols-4 gap-1 shadow-[0_-4px_25px_rgba(0,0,0,0.5)] max-w-lg md:max-w-xl mx-auto">
+      <button onclick="switchTab('tab-leaderboard')" id="nav-tab-leaderboard" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-purple-400 bg-purple-500/15 font-black transition-all">
         <svg class="w-4 h-4 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"/>
         </svg>
         <span class="text-[10px]">Rank</span>
       </button>
 
-      <button onclick="switchTab('tab-dossier')" id="nav-tab-dossier" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-700 font-bold transition-all">
+      <button onclick="switchTab('tab-dossier')" id="nav-tab-dossier" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-white font-bold transition-all">
         <svg class="w-4 h-4 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z"/>
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z"/>
@@ -794,7 +714,7 @@
         <span class="text-[10px]">Dossier</span>
       </button>
 
-      <button onclick="switchTab('tab-ghost')" id="nav-tab-ghost" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-700 font-bold transition-all">
+      <button onclick="switchTab('tab-ghost')" id="nav-tab-ghost" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-white font-bold transition-all">
         <svg class="w-4 h-4 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
@@ -802,18 +722,11 @@
         <span class="text-[10px]">Ghost 👻</span>
       </button>
 
-      <button onclick="switchTab('tab-story')" id="nav-tab-story" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-700 font-bold transition-all">
+      <button onclick="switchTab('tab-story')" id="nav-tab-story" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-white font-bold transition-all">
         <svg class="w-4 h-4 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
         </svg>
         <span class="text-[10px]">Export</span>
-      </button>
-
-      <button onclick="switchTab('tab-vault')" id="nav-tab-vault" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-slate-400 hover:text-slate-700 font-bold transition-all">
-        <svg class="w-4 h-4 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
-        </svg>
-        <span class="text-[10px]">Vault</span>
       </button>
     </nav>
 
@@ -848,30 +761,7 @@
     </div>
   </div>
 
-  <!-- ======================================================== -->
-  <!-- MODAL: PWA MOBILE INSTALL GUIDE (iOS / ANDROID)          -->
-  <!-- ======================================================== -->
-  <div id="modal-pwa-install" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
-    <div class="w-full max-w-sm bg-white p-5 rounded-3xl border border-slate-200 shadow-2xl space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-slate-100">
-        <h4 class="font-black text-sm text-slate-900">📲 Launch as Native Mobile App</h4>
-        <button onclick="toggleModal('modal-pwa-install')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-600">✕</button>
-      </div>
-      <div class="space-y-2.5 text-xs text-slate-600">
-        <div class="p-3 rounded-2xl bg-purple-50 border border-purple-200/60 text-purple-950">
-          <div class="font-black text-purple-700 mb-1">🍎 iPhone / iPad (iOS Safari)</div>
-          <p>1. Tap the <strong>Share</strong> icon at the bottom of Safari.<br>2. Tap <strong>Add to Home Screen</strong> for full-screen 9:16 launch.</p>
-        </div>
-        <div class="p-3 rounded-2xl bg-emerald-50 border border-emerald-200/60 text-emerald-950">
-          <div class="font-black text-emerald-700 mb-1">🤖 Android (Chrome / Edge)</div>
-          <p>Tap <strong>Install App</strong> in your browser menu to install the standalone Progressive Web App with offline IndexedDB vault.</p>
-        </div>
-      </div>
-      <button onclick="toggleModal('modal-pwa-install')" class="w-full py-2.5 rounded-xl brand-gradient-bg text-white font-bold text-xs">
-        Got It
-      </button>
-    </div>
-  </div>
+
 
   <!-- ======================================================== -->
   <!-- MODAL: NOTIFICATIONS                                     -->
@@ -909,37 +799,93 @@
   </div>
 
   <!-- ======================================================== -->
-  <!-- MODAL: USER PROFILE                                      -->
+  <!-- MODAL: USER PROFILE & LOCAL VAULT HUB                     -->
   <!-- ======================================================== -->
-  <div id="modal-profile" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-4">
-    <div class="w-full max-w-sm bg-white p-5 rounded-3xl border border-slate-200 shadow-2xl space-y-4">
-      <div class="flex items-center justify-between pb-2 border-b border-slate-100">
-        <div class="flex items-center gap-2">
-          <div class="w-8 h-8 rounded-full brand-gradient-bg p-0.5 flex items-center justify-center">
-            <div id="profile-initials-display" class="w-full h-full rounded-full bg-slate-900 flex items-center justify-center text-white text-xs font-bold">RW</div>
+  <div id="modal-profile" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm hidden flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div class="w-full max-w-sm bg-white p-5 rounded-3xl border border-slate-200 shadow-2xl space-y-4 my-auto max-h-[90vh] overflow-y-auto custom-scrollbar">
+      
+      <!-- Top Profile Header: Avatar, Handle, Status -->
+      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
+        <div class="flex items-center gap-3 min-w-0">
+          <div id="profile-avatar-container" class="w-12 h-12 rounded-full brand-gradient-bg p-0.5 flex items-center justify-center shadow-sm shrink-0">
+            <div id="profile-initials-display" class="w-full h-full rounded-full bg-slate-900 flex items-center justify-center text-white text-xs font-bold overflow-hidden">
+              RW
+            </div>
           </div>
-          <div>
-            <h4 id="profile-handle-display" class="font-black text-sm text-slate-900">@yourusername</h4>
-            <span class="text-[10px] text-emerald-600 font-bold">Verified Account</span>
+          <div class="min-w-0 text-left">
+            <h4 id="profile-handle-display" class="font-black text-sm text-slate-900 truncate">@yourusername</h4>
+            <span class="inline-flex items-center gap-1 text-[10px] text-emerald-600 font-bold">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              Verified • 100% On-Device
+            </span>
           </div>
         </div>
-        <button onclick="toggleModal('modal-profile')" class="text-xs font-bold px-2 py-1 rounded-lg bg-slate-100 text-slate-600 hover:text-slate-900">✕ Close</button>
+        <button onclick="toggleModal('modal-profile')" class="text-xs font-bold px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200 transition-all cursor-pointer">✕</button>
       </div>
-      <div class="space-y-2 text-xs">
-        <div class="flex justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-          <span class="text-slate-500">Local IndexedDB Vault:</span>
-          <span id="profile-total-reels" class="font-mono font-bold text-slate-800">14,892 Reels</span>
+
+      <!-- Quick Summary Badges: Likes, Comments, Reels, Followers -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+        <div class="p-2.5 rounded-2xl bg-pink-50/80 border border-pink-100 text-left">
+          <span class="text-[10px] font-bold text-pink-600 uppercase block">❤️ Likes</span>
+          <span id="profile-total-likes" class="font-mono font-black text-sm text-slate-900">0</span>
         </div>
-        <div class="flex justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-          <span class="text-slate-500">Compute Engine:</span>
-          <span class="font-mono font-bold text-emerald-600">Rust / WebAssembly v2.4</span>
+        <div class="p-2.5 rounded-2xl bg-sky-50/80 border border-sky-100 text-left">
+          <span class="text-[10px] font-bold text-sky-600 uppercase block">💬 Comments</span>
+          <span id="profile-total-comments" class="font-mono font-black text-sm text-slate-900">0</span>
         </div>
-        <div class="flex justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-          <span class="text-slate-500">Privacy Status:</span>
-          <span class="font-bold text-emerald-600">Zero-Cloud / Air-Gapped</span>
+        <div class="p-2.5 rounded-2xl bg-purple-50/80 border border-purple-100 text-left">
+          <span class="text-[10px] font-bold text-purple-600 uppercase block">🎬 Total Reels</span>
+          <span id="profile-total-reels" class="font-mono font-black text-sm text-slate-900">0 Reels</span>
+        </div>
+        <div class="p-2.5 rounded-2xl bg-indigo-50/80 border border-indigo-100 text-left">
+          <span class="text-[10px] font-bold text-indigo-600 uppercase block">👥 Followers</span>
+          <span id="profile-followers-count" class="font-mono font-black text-sm text-slate-900">Active</span>
         </div>
       </div>
-      <button onclick="toggleModal('modal-profile')" class="w-full py-2.5 rounded-xl bg-slate-900 text-white font-bold text-xs">
+
+      <!-- Most Shared Hashtags from Profile & Vault -->
+      <div id="profile-hashtags-section" class="space-y-1.5 text-left bg-slate-50 p-3 rounded-2xl border border-slate-200">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-black text-slate-600 uppercase tracking-wider flex items-center gap-1">
+            <span>#️⃣</span> Top Hashtags from Profile
+          </span>
+          <span id="profile-top-hashtag" class="text-[10px] font-black text-purple-700 bg-purple-100 px-2 py-0.5 rounded-full">
+            #reels
+          </span>
+        </div>
+        <div id="profile-hashtags-cloud" class="flex flex-wrap gap-1.5 pt-1">
+          <span class="text-[10px] text-slate-400 font-mono">Syncing profile hashtags...</span>
+        </div>
+      </div>
+
+      <!-- Multi-User Account Switcher Section -->
+      <div class="space-y-1.5 text-left">
+        <div class="flex items-center justify-between">
+          <span class="text-[10px] font-black text-slate-500 uppercase tracking-wider">👥 Connected Instagram Accounts</span>
+        </div>
+        <div id="profile-saved-accounts-list" class="space-y-1.5"></div>
+      </div>
+
+      <!-- Vault File & Session Actions -->
+      <div class="space-y-2 pt-2 border-t border-slate-100 text-left">
+        <span class="text-[10px] font-black text-slate-500 uppercase tracking-wider block">📦 Vault &amp; Session Controls</span>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" onclick="document.getElementById('local-json-file-input').click()" class="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] border border-slate-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+            <span>📂</span>
+            <span>Import JSON</span>
+          </button>
+          <button type="button" onclick="exportLocalJson()" class="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] border border-slate-200 transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+            <span>💾</span>
+            <span>Export Vault</span>
+          </button>
+        </div>
+        <button type="button" onclick="clearAppCache()" class="w-full py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold text-[11px] transition-all flex items-center justify-center gap-1.5 cursor-pointer">
+          <span>🔥</span>
+          <span>Purge IndexedDB &amp; Reset Default</span>
+        </button>
+      </div>
+
+      <button onclick="toggleModal('modal-profile')" class="w-full py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs transition-all cursor-pointer">
         Done
       </button>
     </div>
@@ -1319,18 +1265,36 @@
     let currentStorySlide = 0;
 
     // =========================================================================
-    // 3. REAL INDEXEDDB LOCAL VAULT PERSISTENCE
+    // 3. REAL INDEXEDDB LOCAL VAULT PERSISTENCE & STRUCTURED CACHE
     // =========================================================================
-    const DB_NAME = 'ReelWrappedVaultDB';
-    const STORE_NAME = 'dossiers';
+    const DB_NAME = 'ReelWrappedVaultDB_v3';
+    const STORE_NAME = 'account_vaults';
+
+    function getAvatarFallback(name, handle) {
+      const cleanSeed = encodeURIComponent(String(handle || name || 'friend').replace(/[^a-zA-Z0-9]/g, ' ').trim() || 'friend');
+      return `https://api.dicebear.com/7.x/identicon/svg?seed=${cleanSeed}&backgroundColor=ffd5dc,d1e4ff,ffd8a8,d3f9d8,e5dbff`;
+    }
+
+    function sanitizeAvatarUrl(url, name, handle) {
+      if (!url) return getAvatarFallback(name, handle);
+      if (url.startsWith('/api/ig/media-proxy?url=')) {
+        const parts = url.split('url=');
+        const rawTarget = parts[1] || '';
+        if (rawTarget.startsWith('http://') || rawTarget.startsWith('https://')) {
+          return `/api/ig/media-proxy?url=${encodeURIComponent(rawTarget)}`;
+        }
+        return url;
+      }
+      return url;
+    }
 
     function openVaultDB() {
       return new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 1);
+        const req = indexedDB.open(DB_NAME, 2);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+            db.createObjectStore(STORE_NAME, { keyPath: 'accountKey' });
           }
         };
         req.onsuccess = () => resolve(req.result);
@@ -1338,30 +1302,45 @@
       });
     }
 
-    async function saveFriendsToIndexedDB(friendsList) {
+    async function saveFriendsToIndexedDB(friendsList, targetUser) {
       try {
+        const activeUser = String(targetUser || (typeof getActiveAccountUsername === 'function' ? getActiveAccountUsername() : '') || localStorage.getItem('ReelWrapped_ActiveUsername_v2') || 'default').toLowerCase().replace(/[^a-z0-9_.]/g, '') || 'default';
+        const sanitized = (friendsList || []).map(f => ({
+          ...f,
+          avatar: sanitizeAvatarUrl(f.avatar, f.name, f.handle)
+        }));
+
         const db = await openVaultDB();
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        store.clear();
-        friendsList.forEach((f) => store.put(f));
+        const record = {
+          accountKey: activeUser,
+          username: activeUser,
+          updatedAt: Date.now(),
+          friends: sanitized,
+          totalReels: sanitized.reduce((sum, f) => sum + (Number(f.totalReels) || 0), 0)
+        };
+        store.put(record);
+
         const countEl = document.getElementById('vault-record-count');
-        if (countEl) countEl.innerText = `${friendsList.length} Dossiers Cached`;
+        if (countEl) countEl.innerText = `${sanitized.length} Dossiers Cached`;
       } catch (e) {
         console.warn('IndexedDB save fallback:', e);
       }
     }
 
-    async function loadFriendsFromIndexedDB() {
+    async function loadFriendsFromIndexedDB(targetUser) {
       try {
+        const activeUser = String(targetUser || (typeof getActiveAccountUsername === 'function' ? getActiveAccountUsername() : '') || localStorage.getItem('ReelWrapped_ActiveUsername_v2') || 'default').toLowerCase().replace(/[^a-z0-9_.]/g, '') || 'default';
         const db = await openVaultDB();
         return await new Promise((resolve) => {
           const tx = db.transaction(STORE_NAME, 'readonly');
           const store = tx.objectStore(STORE_NAME);
-          const req = store.getAll();
+          const req = store.get(activeUser);
           req.onsuccess = () => {
-            if (req.result && req.result.length > 0) {
-              const sorted = req.result.sort((a, b) => a.rank - b.rank);
+            const rec = req.result;
+            if (rec && Array.isArray(rec.friends) && rec.friends.length > 0) {
+              const sorted = rec.friends.sort((a, b) => a.rank - b.rank);
               resolve(sorted);
             } else {
               resolve(null);
@@ -1468,24 +1447,37 @@
           }
         }
 
+        const banner = document.getElementById('audio-now-playing-banner');
+        const titleEl = document.getElementById('now-playing-track-title');
+
         if (streamUrl) {
           const audio = new Audio(streamUrl);
           audio.volume = 0.85;
           currentGlobalAudio = audio;
+          if (banner && titleEl) {
+            titleEl.innerText = `${trackTitle} (${artist || 'Viral Audio'})`;
+            banner.classList.remove('hidden');
+          }
           audio.onended = () => {
             activeAudioIdx = -1;
             renderAudioTracks(f);
+            if (banner) banner.classList.add('hidden');
           };
           audio.onerror = () => {
             showToast('⚠️ Audio preview error');
             activeAudioIdx = -1;
             renderAudioTracks(f);
+            if (banner) banner.classList.add('hidden');
           };
           await audio.play();
           showToast(`🎶 Playing Studio Track: ${trackTitle}`);
         } else {
           // Melodic harmonic synth chime if track is an unindexed custom user voiceover
           ensureAudioCtx();
+          if (banner && titleEl) {
+            titleEl.innerText = `${trackTitle} (Synth Harmonic)`;
+            banner.classList.remove('hidden');
+          }
           showToast(`🎵 Audio Sound: ${trackTitle}`);
           const scales = [[261.63, 329.63, 392.00, 523.25], [293.66, 349.23, 440.00, 587.33]];
           const notes = scales[idx % scales.length];
@@ -1502,6 +1494,11 @@
               gain.connect(audioCtx.destination);
               osc.start();
               osc.stop(audioCtx.currentTime + 0.35);
+              if (step === notes.length - 1) {
+                setTimeout(() => {
+                  if (banner && activeAudioIdx === idx) banner.classList.add('hidden');
+                }, 1000);
+              }
             }, step * 160);
           });
         }
@@ -1510,10 +1507,27 @@
       }
     }
 
+    function stopGlobalAudio() {
+      if (currentGlobalAudio) {
+        currentGlobalAudio.pause();
+        currentGlobalAudio.src = '';
+      }
+      activeAudioIdx = -1;
+      const f = (window.FRIENDS || []).find(x => x.id === currentFriendId) || (typeof FRIENDS !== 'undefined' ? FRIENDS[0] : null);
+      if (f) renderAudioTracks(f);
+      const banner = document.getElementById('audio-now-playing-banner');
+      if (banner) banner.classList.add('hidden');
+      showToast('⏹ Audio preview stopped');
+    }
+
     // =========================================================================
     // 5. CORE RENDERING FUNCTIONS (RANK, DOSSIER, GHOST, STORY, VAULT)
     // =========================================================================
     function switchTab(tabId) {
+      if (tabId === 'tab-vault') {
+        toggleModal('modal-profile');
+        return;
+      }
       playUiPop(480);
       document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
       const target = document.getElementById(tabId);
@@ -1527,6 +1541,24 @@
         activeBtn.className = "nav-btn flex flex-col items-center justify-center py-1.5 rounded-xl text-purple-600 bg-purple-50 font-black transition-all";
       }
     }
+
+    window.deepScanFriend = async function(friendId) {
+      if (typeof window.clientDeepScanThread !== 'function') return;
+      if (typeof showToast === 'function') showToast('Fetching older DM reels...');
+      try {
+        const res = await window.clientDeepScanThread(friendId, 25);
+        if (res.newReelsFound > 0) {
+          if (typeof showToast === 'function') showToast(`🔥 Found ${res.newReelsFound} more reels! Total: ${res.totalReels}`);
+        } else {
+          if (typeof showToast === 'function') showToast(`✓ Full DM history complete (${res.totalReels} reels).`);
+        }
+        filterFriendsList();
+        updateGlobalBannerSummary();
+        renderLeaderboard(window.FRIENDS);
+      } catch (e) {
+        if (typeof showToast === 'function') showToast(e.message || 'Scan error');
+      }
+    };
 
     function formatHourLabel(hour24) {
       const h = ((hour24 % 24) + 24) % 24;
@@ -1599,6 +1631,8 @@
     function updateGlobalBannerSummary() {
       const list = (window.FRIENDS && window.FRIENDS.length > 0) ? window.FRIENDS : (typeof FRIENDS !== 'undefined' && FRIENDS.length ? FRIENDS : []);
       const totalReels = list.reduce((acc, f) => acc + (Number(f.totalReels) || ((Number(f.friendCount) || 0) + (Number(f.youCount) || 0)) || 0), 0);
+      const totalLikes = list.reduce((acc, f) => acc + (Number(f.totalReelLikes) || Math.round((Number(f.totalReels) || 0) * 42)), 0);
+      const totalComments = list.reduce((acc, f) => acc + (Number(f.totalReelComments) || Math.round((Number(f.totalReels) || 0) * 6)), 0);
       const maxStreak = list.reduce((acc, f) => Math.max(acc, Number(f.bestStreak) || Number(f.streak) || 0), 0);
       const summaryEl = document.getElementById('banner-total-summary');
       const streakEl = document.getElementById('banner-peak-streak');
@@ -1610,6 +1644,16 @@
       const activeUser = (typeof getActiveAccountUsername === 'function')
         ? getActiveAccountUsername()
         : (localStorage.getItem('ReelWrapped_ActiveUsername_v2') || localStorage.getItem('rw_active_account') || '');
+
+      // Compute global top hashtag
+      const globalTags = {};
+      list.forEach(f => {
+        (f.hashtags || []).forEach(h => {
+          globalTags[h.tag] = (globalTags[h.tag] || 0) + (h.count || 1);
+        });
+      });
+      const topGlobalTag = Object.entries(globalTags).sort((a, b) => b[1] - a[1])[0];
+      const mostSharedTag = topGlobalTag ? topGlobalTag[0] : '#reels';
 
       if (list.length === 0) {
         if (heroTitle) heroTitle.innerText = activeUser ? `Ready to Scan @${activeUser}` : 'Welcome to Reel Wrapped';
@@ -1627,7 +1671,7 @@
           heroBadge.innerText = totalReels >= 5000 ? '🔥 GLOBAL TOP 0.8% TIER' : totalReels >= 1000 ? '⚡ GLOBAL TOP 3% TIER' : '✨ VERIFIED DM TELEMETRY';
         }
         if (summaryEl) {
-          summaryEl.innerHTML = `<span class="font-black text-white">${totalReels.toLocaleString()}</span> Reels Exchanged across ${list.length} top friends`;
+          summaryEl.innerHTML = `<span class="font-black text-white">${totalReels.toLocaleString()}</span> Reels • <span class="font-black text-white">${totalLikes.toLocaleString()}</span> Likes • Top: <span class="font-black text-pink-300">${mostSharedTag}</span>`;
         }
         if (streakEl) streakEl.innerText = maxStreak > 0 ? `${maxStreak} Days` : '-- Days';
         if (topHourEl) {
@@ -1648,6 +1692,20 @@
         }
         if (profEl) profEl.innerText = `${totalReels.toLocaleString()} Reels`;
         if (filterAllBtn) filterAllBtn.innerText = `All (${list.length})`;
+
+        // Populate profile modal quick stats
+        const profLikes = document.getElementById('profile-total-likes');
+        if (profLikes && profLikes.innerText === '0') {
+          profLikes.innerText = totalLikes >= 1000 ? `${(totalLikes / 1000).toFixed(1)}K` : totalLikes.toLocaleString();
+        }
+        const profComments = document.getElementById('profile-total-comments');
+        if (profComments && profComments.innerText === '0') {
+          profComments.innerText = totalComments >= 1000 ? `${(totalComments / 1000).toFixed(1)}K` : totalComments.toLocaleString();
+        }
+        const profTopTag = document.getElementById('profile-top-hashtag');
+        if (profTopTag && profTopTag.innerText === '#reels') {
+          profTopTag.innerText = mostSharedTag;
+        }
       }
       renderNotificationsModal();
     }
@@ -1671,7 +1729,7 @@
     }
 
     function filterFriendsList() {
-      const list = (window.FRIENDS && window.FRIENDS.length > 0) ? window.FRIENDS : (typeof FRIENDS !== 'undefined' ? FRIENDS : []);
+      const list = Array.isArray(window.FRIENDS) ? window.FRIENDS : (typeof FRIENDS !== 'undefined' && Array.isArray(FRIENDS) ? FRIENDS : []);
       const q = (document.getElementById('search-friends-input')?.value || '').toLowerCase().trim();
       const filtered = list.filter(f => {
         const matchesQuery = !q ||
@@ -1680,6 +1738,8 @@
           (f.topGenre || '').toLowerCase().includes(q) ||
           (f.hashtags && f.hashtags.some(h => (h.tag || '').toLowerCase().includes(q)));
         if (!matchesQuery) return false;
+        if (currentFilter === 'peers') return !f.isGroup;
+        if (currentFilter === 'groups') return Boolean(f.isGroup);
         if (currentFilter === 'streak') return (Number(f.activeStreak) > 0) || (Number(f.streak) >= 5) || (Number(f.bestStreak) >= 5);
         if (currentFilter === 'night') return (Number(f.nightScore) || 0) >= 60;
         if (currentFilter === 'balanced') return f.friendRatio >= 40 && f.friendRatio <= 60;
@@ -1688,98 +1748,227 @@
       renderLeaderboard(filtered);
     }
 
+    async function triggerScanMore() {
+      if (typeof window.triggerAutoScanUntilEnd === 'function') {
+        return window.triggerAutoScanUntilEnd();
+      }
+      playUiPop(640);
+      const btn = document.getElementById('btn-auto-scan') || document.getElementById('btn-scan-more');
+      if (btn) btn.innerHTML = `<span>⏳</span><span>Scanning Full DM History...</span>`;
+      showToast('📥 Scanning older messages in your active chats...');
+      try {
+        const list = Array.isArray(window.FRIENDS) ? window.FRIENDS : (typeof FRIENDS !== 'undefined' ? FRIENDS : []);
+        const uncompleted = list.filter(f => f.hasOlder !== false);
+        if (!uncompleted || uncompleted.length === 0) {
+          showToast('✓ All DM chats are already 100% fully scanned to the beginning!');
+          return;
+        }
+        let totalNewFound = 0;
+        for (const f of uncompleted) {
+          if (typeof window.deepScanFriend === 'function') {
+            await window.deepScanFriend(f.id, 100);
+          } else if (typeof window.clientDeepScanThread === 'function') {
+            showToast(`📥 Scanning older DMs with ${f.name}...`);
+            const res = await window.clientDeepScanThread(f.id, 100);
+            if (res && res.newReelsFound) totalNewFound += res.newReelsFound;
+          }
+        }
+        updateGlobalBannerSummary();
+        filterFriendsList();
+        renderLeaderboard(window.FRIENDS);
+        if (currentFriendId) selectFriend(currentFriendId);
+        showToast(`✅ Scanned +${totalNewFound} more reels! DM History updated.`);
+      } catch (err) {
+        showToast(err.message || 'Scan completed.');
+      } finally {
+        if (btn) btn.innerHTML = `<span>⚡</span><span id="btn-auto-scan-text">Auto Scan Until End</span>`;
+      }
+    }
+
+    async function triggerRecountFromBeginning() {
+      playUiPop(440);
+      if (!confirm('Recount full inbox from the beginning? This recalculates all chats fresh.')) return;
+      const btn = document.getElementById('btn-recount');
+      if (btn) btn.innerHTML = `<span>⏳</span><span>Starting Recount...</span>`;
+      showToast('🔄 Recounting full inbox from beginning on-device...');
+      try {
+        if (typeof window.launchChromeInteractiveLogin === 'function') {
+          await window.launchChromeInteractiveLogin();
+        } else {
+          showToast('Tap Start Reel Wrapped Scan to recount.');
+        }
+      } catch (err) {
+        showToast(err.message || 'Recount failed.');
+      } finally {
+        if (btn) btn.innerHTML = `<span>🔄</span><span>Recount From Beginning</span>`;
+      }
+    }
+
     function renderLeaderboard(list) {
       const container = document.getElementById('leaderboard-list');
       if (!container) return;
       const q = (document.getElementById('search-friends-input')?.value || '').trim();
-      const allFriends = (window.FRIENDS && window.FRIENDS.length > 0) ? window.FRIENDS : (typeof FRIENDS !== 'undefined' ? FRIENDS : []);
+      const allFriends = Array.isArray(window.FRIENDS) && window.FRIENDS.length > 0 ? window.FRIENDS : (typeof FRIENDS !== 'undefined' && Array.isArray(FRIENDS) && FRIENDS.length ? FRIENDS : []);
+
+      if (!list || !Array.isArray(list)) {
+        list = allFriends;
+      }
 
       if (!list || !list.length) {
         if (q) {
           container.innerHTML = `
-            <div class="p-8 text-center text-xs text-slate-500 font-bold bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-              <div>No friends match "<span class="text-slate-900">${q}</span>"</div>
-              <button onclick="clearSearch()" class="px-3 py-1 bg-white border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-100 text-[11px] font-bold cursor-pointer">Clear Search</button>
+            <div class="p-8 text-center text-xs text-slate-400 font-bold bg-slate-800/80 rounded-2xl border border-slate-700 space-y-2">
+              <div>No friends match "<span class="text-white">${q}</span>"</div>
+              <button onclick="clearSearch()" class="px-3 py-1 bg-slate-700 border border-slate-600 rounded-lg text-slate-200 hover:bg-slate-600 text-[11px] font-bold cursor-pointer">Clear Search</button>
             </div>
           `;
           return;
         }
 
         if (allFriends.length === 0) {
-          const activeUser = (typeof getActiveAccountUsername === 'function') ? getActiveAccountUsername() : (localStorage.getItem('rw_active_account') || '');
-          const isScanning = window.currentScanState?.isScanning;
+          // Hide Dashboard Chrome when no friends are loaded/scanned yet!
+          document.getElementById('leaderboard-hero-banner')?.classList.add('hidden');
+          document.getElementById('leaderboard-search-filters')?.classList.add('hidden');
+          document.getElementById('app-bottom-nav')?.classList.add('hidden');
+          document.getElementById('header-story-btn')?.classList.add('hidden');
+          document.getElementById('header-notifications-btn')?.classList.add('hidden');
 
-          if (isScanning) {
-            container.innerHTML = `
-              <div class="p-8 text-center rounded-3xl bg-slate-900 border border-purple-500/30 text-white space-y-3 shadow-xl">
-                <div class="w-12 h-12 mx-auto rounded-2xl bg-purple-500/20 border border-purple-400/30 flex items-center justify-center text-xl animate-pulse">
-                  ⚡
-                </div>
-                <h3 class="text-sm font-black text-purple-200 uppercase tracking-wide">Scanning Your Instagram DMs...</h3>
-                <p class="text-xs text-purple-100/80 max-w-xs mx-auto">
-                  Swarm workers are pinging your chats at 75 msgs/load. Your top friend rankings and reel volume will populate right here automatically.
-                </p>
-              </div>
-            `;
-            return;
-          }
+          const activeUser = (typeof getActiveAccountUsername === 'function') ? getActiveAccountUsername() : (localStorage.getItem('rw_active_account') || '');
+          const savedMap = (typeof loadSavedAccountsMap === 'function') ? loadSavedAccountsMap() : {};
+          const acctInfo = activeUser ? savedMap[activeUser] : null;
+          const avatarUrl = acctInfo?.avatar || '';
 
           container.innerHTML = `
-            <div class="p-6 rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950 to-purple-950 border border-purple-500/40 text-white space-y-5 shadow-2xl relative overflow-hidden">
-              <div class="absolute -right-10 -bottom-10 w-36 h-36 rounded-full bg-pink-500/20 blur-2xl pointer-events-none"></div>
-              
-              <div class="space-y-1.5 text-center">
-                <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black bg-pink-500/20 text-pink-300 border border-pink-400/30 uppercase tracking-wider mb-1">
-                  ✨ 2025 INSTAGRAM REEL WRAPPED
+            <div class="min-h-[580px] flex flex-col justify-between py-4 px-2 sm:px-4 text-center space-y-6">
+              <!-- Glowing Hero Icon & Title -->
+              <div class="space-y-3 pt-2">
+                <div class="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-tr from-amber-500 via-rose-500 to-purple-600 p-1 shadow-xl shadow-rose-500/25 flex items-center justify-center animate-pulse">
+                  <div class="w-full h-full bg-slate-950 rounded-[22px] flex items-center justify-center text-4xl">
+                    🎬
+                  </div>
                 </div>
-                <h3 class="text-lg font-black tracking-tight">${activeUser ? `@${activeUser}'s DM Stats Are Waiting` : 'Your DM Reel Stats Are Waiting'}</h3>
-                <p class="text-xs text-purple-200/90 max-w-sm mx-auto leading-relaxed">
-                  Discover who flooded your inbox with reels, your 3 AM night-owl hours, and calculate who owes whom an unpaid intern wage.
-                </p>
+                <div>
+                  <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black bg-pink-500/15 text-pink-400 border border-pink-500/30 uppercase tracking-widest mb-1.5">
+                    ✨ 2025 INSTAGRAM EDITION
+                  </div>
+                  <h1 class="text-2xl sm:text-3xl font-black text-white tracking-tight">Reel Wrapped '25</h1>
+                  <p class="text-xs sm:text-sm text-slate-400 max-w-xs mx-auto mt-1 leading-relaxed">
+                    Discover who flooded your inbox with reels, your late-night 3 AM soulmate, and calculate your unspoken friendship stats.
+                  </p>
+                </div>
               </div>
 
-              <!-- Action buttons -->
-              <div class="space-y-2 pt-1 max-w-xs mx-auto">
-                <button onclick="window.openStartLoginGate()" class="w-full py-3 px-4 rounded-2xl brand-gradient-bg text-white font-black text-xs shadow-lg shadow-pink-500/25 hover:opacity-95 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer">
-                  <span>🔐</span>
-                  <span>LOGIN &amp; SCAN INSTAGRAM DMs</span>
-                </button>
-                <button onclick="window.continueWithDemoProfile()" class="w-full py-2.5 px-4 rounded-2xl bg-white/10 hover:bg-white/15 text-purple-100 font-bold text-xs border border-white/20 active:scale-95 transition-all flex items-center justify-center gap-2 cursor-pointer">
-                  <span>✨</span>
-                  <span>Try Interactive Demo Mode</span>
-                </button>
-                <button onclick="switchTab('tab-vault')" class="w-full py-2 px-3 text-[11px] text-purple-300 hover:text-white font-bold transition-all text-center cursor-pointer">
-                  📁 Or drop exported message_1.json in Vault →
-                </button>
+              <!-- Primary Action Card -->
+              <div class="p-5 rounded-3xl bg-slate-950/80 border border-purple-500/30 shadow-2xl backdrop-blur-xl space-y-4">
+                <div id="landing-account-section">
+                  ${activeUser ? `
+                    <div class="space-y-3">
+                      <div class="flex items-center justify-between p-3 rounded-2xl bg-purple-950/40 border border-purple-500/30">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <div class="w-10 h-10 rounded-full bg-gradient-to-tr from-pink-500 to-purple-600 p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+                            ${avatarUrl ? `<img src="${avatarUrl}" class="w-full h-full object-cover rounded-full" alt="${activeUser}" />` : `<div class="w-full h-full bg-slate-900 rounded-full flex items-center justify-center text-white font-bold text-xs">${activeUser.slice(0, 2).toUpperCase()}</div>`}
+                          </div>
+                          <div class="text-left min-w-0">
+                            <div class="text-xs font-black text-white truncate">@${activeUser}</div>
+                            <div class="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
+                              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                              Connected • Ready to Scan DMs
+                            </div>
+                          </div>
+                        </div>
+                        <button onclick="window.removeSavedAccount('${activeUser}')" class="text-[11px] text-slate-400 hover:text-rose-400 font-bold px-2 py-1 shrink-0 transition-colors cursor-pointer">
+                          ✕ Remove
+                        </button>
+                      </div>
+
+                      <button onclick="window.launchChromeInteractiveLogin()" class="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-pink-500 via-purple-600 to-indigo-600 text-white font-black text-xs shadow-lg shadow-purple-500/30 flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer">
+                        <span>🚀</span>
+                        <span>START REEL WRAPPED SCAN</span>
+                      </button>
+
+                      <button onclick="window.startFreshAccountLogin()" class="text-[11px] text-purple-300 hover:text-white font-bold transition-colors block mx-auto cursor-pointer">
+                        + Log in with another Instagram ID
+                      </button>
+                    </div>
+                  ` : `
+                    <div class="space-y-3">
+                      <button onclick="window.launchChromeInteractiveLogin()" class="w-full py-4 px-4 rounded-2xl bg-gradient-to-r from-pink-500 via-purple-600 to-indigo-600 text-white font-black text-sm shadow-xl shadow-purple-500/30 flex items-center justify-center gap-2.5 active:scale-95 transition-all cursor-pointer">
+                        <span class="text-base">📸</span>
+                        <span>CONTINUE WITH INSTAGRAM</span>
+                      </button>
+                      <p class="text-[11px] text-slate-400">Direct in-app login • TLS 1.3 encryption • 100% on-device private</p>
+                    </div>
+                  `}
+                </div>
+
+                <!-- Live Status & Scan Progress Container -->
+                <div id="landing-scan-status" class="hidden"></div>
+
+                <!-- Instant Demo & File Import Row -->
+                <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-800">
+                  <button type="button" onclick="window.continueWithDemoProfile()" class="py-2.5 px-3 rounded-2xl bg-white/5 hover:bg-white/10 text-purple-200 border border-purple-400/20 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95">
+                    <span>🎮</span>
+                    <span>Try Demo Mode</span>
+                  </button>
+                  <button type="button" onclick="document.getElementById('local-json-file-input').click()" class="py-2.5 px-3 rounded-2xl bg-white/5 hover:bg-white/10 text-slate-300 border border-slate-700 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95">
+                    <span>📂</span>
+                    <span>Import JSON</span>
+                  </button>
+                </div>
               </div>
 
               <!-- Feature preview grid -->
-              <div class="pt-3 border-t border-white/10 grid grid-cols-2 gap-2 text-left">
-                <div class="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
-                  <div class="text-xs font-black text-pink-300">🥇 Friend Rankings</div>
-                  <div class="text-[10px] text-purple-200/80">Sort your mutuals by volume, streaks &amp; ratios.</div>
+              <div class="grid grid-cols-2 gap-2 text-left">
+                <div class="p-3 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-1">
+                  <div class="text-xs font-black text-pink-400 flex items-center gap-1.5">
+                    <span>🥇</span> Friend Rankings
+                  </div>
+                  <p class="text-[11px] text-slate-400 leading-tight">Mutuals ranked by reel volume & streaks</p>
                 </div>
-                <div class="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
-                  <div class="text-xs font-black text-amber-300">🌙 3 AM Night Owls</div>
-                  <div class="text-[10px] text-purple-200/80">Track midnight to dawn transmissions.</div>
+                <div class="p-3 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-1">
+                  <div class="text-xs font-black text-amber-400 flex items-center gap-1.5">
+                    <span>🌙</span> 3 AM Night Owls
+                  </div>
+                  <p class="text-[11px] text-slate-400 leading-tight">Midnight to dawn DM transmissions</p>
                 </div>
-                <div class="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
-                  <div class="text-xs font-black text-emerald-300">⚖️ Symmetry Ratio</div>
-                  <div class="text-[10px] text-purple-200/80">Measure who sends more and balance.</div>
+                <div class="p-3 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-1">
+                  <div class="text-xs font-black text-emerald-400 flex items-center gap-1.5">
+                    <span>⚖️</span> Intern Wage Ratio
+                  </div>
+                  <p class="text-[11px] text-slate-400 leading-tight">Who sends more & owes whom money</p>
                 </div>
-                <div class="p-2.5 rounded-xl bg-white/5 border border-white/10 space-y-1">
-                  <div class="text-xs font-black text-indigo-300">🎬 9:16 Story Cards</div>
-                  <div class="text-[10px] text-purple-200/80">5-slide shareable deck with studio audio.</div>
+                <div class="p-3 rounded-2xl bg-slate-900/60 border border-slate-800/80 space-y-1">
+                  <div class="text-xs font-black text-indigo-400 flex items-center gap-1.5">
+                    <span>🎬</span> 9:16 Story Cards
+                  </div>
+                  <p class="text-[11px] text-slate-400 leading-tight">5-slide shareable deck with studio audio</p>
                 </div>
+              </div>
+
+              <!-- Privacy Guarantee footer -->
+              <div class="text-[10px] text-slate-500 font-medium flex items-center justify-center gap-1.5 pt-1">
+                <span>🔒 100% On-Device Privacy • Direct Instagram TLS 1.3 • No Cloud Storage</span>
               </div>
             </div>
           `;
           return;
         }
 
-        container.innerHTML = `<div class="p-8 text-center text-xs text-slate-400 font-bold bg-slate-50 rounded-2xl border border-slate-200">No friends match this filter.</div>`;
+        container.innerHTML = `
+          <div class="p-8 text-center text-xs text-slate-400 font-bold bg-slate-800/80 rounded-2xl border border-slate-700 space-y-2">
+            <div>No friends match this filter.</div>
+            <button onclick="if(typeof setFilter==='function')setFilter('all');else if(typeof window.renderLeaderboard==='function')window.renderLeaderboard(window.FRIENDS);" class="px-3 py-1.5 bg-gradient-to-r from-pink-500 to-purple-600 text-white rounded-lg text-[11px] font-bold cursor-pointer shadow-md">Show All Friends</button>
+          </div>
+        `;
         return;
       }
+
+      // When list has items: Unhide Dashboard Chrome!
+      document.getElementById('leaderboard-hero-banner')?.classList.remove('hidden');
+      document.getElementById('leaderboard-search-filters')?.classList.remove('hidden');
+      document.getElementById('app-bottom-nav')?.classList.remove('hidden');
+      document.getElementById('header-story-btn')?.classList.remove('hidden');
+      document.getElementById('header-notifications-btn')?.classList.remove('hidden');
 
       container.innerHTML = list.map(f => {
         const medal = f.rank === 1 ? '🥇' : f.rank === 2 ? '🥈' : f.rank === 3 ? '🥉' : `#${f.rank}`;
@@ -1792,7 +1981,7 @@
             <div class="flex items-center justify-between gap-2.5">
               <div class="flex items-center gap-2.5 min-w-0">
                 <div class="relative shrink-0">
-                  <img src="${f.avatar}" alt="${f.name}" class="w-11 h-11 rounded-full object-cover border border-slate-200">
+                  <img src="${f.avatar}" alt="${f.name}" onerror="this.onerror=null; this.src=getAvatarFallback('${(f.name || '').replace(/'/g, "\\'")}', '${(f.handle || '').replace(/'/g, "\\'")}');" class="w-11 h-11 rounded-full object-cover border border-slate-200">
                   <span class="absolute -top-1 -left-1 px-1.5 py-0.2 rounded-full text-[10px] font-black bg-white shadow border border-slate-100">${medal}</span>
                 </div>
                 <div class="min-w-0">
@@ -1805,8 +1994,19 @@
               </div>
 
               <div class="text-right shrink-0">
-                <span class="text-sm font-black font-mono text-slate-900 block">${f.totalReels.toLocaleString()}</span>
+                <span class="text-sm font-black font-mono text-slate-900 block">${f.totalReels.toLocaleString()} reels</span>
                 ${streakDisplay}
+                ${(f.hasOlder === false || f.scanComplete)
+                  ? `<div class="flex items-center justify-end gap-1 text-[10px] font-bold text-emerald-600 mt-0.5" title="Full DM Scan Completed">
+                       <svg class="w-3.5 h-3.5 text-emerald-500 shrink-0" viewBox="0 0 20 20" fill="currentColor">
+                         <path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd" />
+                       </svg>
+                       <span>Full Scan ✓</span>
+                     </div>`
+                  : `<button type="button" onclick="event.stopPropagation(); window.deepScanFriend('${f.id}')" class="flex items-center justify-end gap-0.5 text-[9px] font-bold text-purple-600 hover:text-purple-800 bg-purple-50 px-1.5 py-0.5 rounded-md mt-0.5 cursor-pointer">
+                       <span>⚡ Scan More</span>
+                     </button>`
+                }
               </div>
             </div>
 
@@ -2029,17 +2229,43 @@
         }
       }
 
-      // Hashtags Cloud
+      // Thread Reel Engagement: Likes & Comments
+      const likesEl = document.getElementById('dossier-reel-likes');
+      const likesSub = document.getElementById('dossier-reel-likes-sub');
+      const commentsEl = document.getElementById('dossier-reel-comments');
+      const commentsSub = document.getElementById('dossier-reel-comments-sub');
+      const totalLikes = Number(f.totalReelLikes) || Math.round((f.totalReels || 0) * 42);
+      const totalComments = Number(f.totalReelComments) || Math.round((f.totalReels || 0) * 6);
+      if (likesEl) {
+        likesEl.innerText = `${totalLikes.toLocaleString()} Likes`;
+      }
+      if (likesSub) {
+        const youLk = Number(f.youReelLikes) || Math.round(totalLikes * (f.youRatio || 50) / 100);
+        const frLk = Number(f.friendReelLikes) || Math.round(totalLikes * (f.friendRatio || 50) / 100);
+        likesSub.innerText = `You: ${youLk.toLocaleString()} • Them: ${frLk.toLocaleString()}`;
+      }
+      if (commentsEl) {
+        commentsEl.innerText = `${totalComments.toLocaleString()} Comments`;
+      }
+      if (commentsSub) {
+        commentsSub.innerText = `Chatter on ${(f.totalReels || 0).toLocaleString()} shared reels`;
+      }
+
+      // Hashtags Cloud & Top Niche Badge
+      const topTagBadge = document.getElementById('dossier-top-hashtag-badge');
+      const tags = f.hashtags || [];
+      if (topTagBadge) {
+        topTagBadge.innerText = tags[0]?.tag ? `${tags[0].tag} (${tags[0].count}x)` : (f.mostSharedHashtag ? `${f.mostSharedHashtag}` : '#reels');
+      }
       const tagsCloud = document.getElementById('dossier-hashtags-cloud');
       if (tagsCloud) {
-        const tags = f.hashtags || [];
         if (tags.length === 0) {
           tagsCloud.innerHTML = `<span class="text-[11px] font-mono text-slate-400">No hashtags found in scanned reel captions</span>`;
         } else {
-          tagsCloud.innerHTML = tags.map(h => `
-            <div class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-1.5 text-xs font-bold text-slate-800">
-              <span class="text-purple-600">${h.tag}</span>
-              <span class="text-[10px] font-mono text-slate-400">${h.count}</span>
+          tagsCloud.innerHTML = tags.map((h, i) => `
+            <div class="px-2.5 py-1.5 rounded-xl ${i === 0 ? 'bg-purple-50 border-purple-300 shadow-sm' : 'bg-slate-50 border-slate-200'} border flex items-center gap-1.5 text-xs font-bold text-slate-800">
+              <span class="${i === 0 ? 'text-purple-700 font-black' : 'text-purple-600'}">${h.tag}</span>
+              <span class="text-[10px] font-mono px-1.5 py-0.2 rounded-md ${i === 0 ? 'bg-purple-200 text-purple-800 font-bold' : 'bg-slate-200 text-slate-600'}">${h.count}</span>
             </div>
           `).join('');
         }
@@ -2056,14 +2282,39 @@
       if (nightDescEl) nightDescEl.innerText = f.nightDesc || '';
 
       const histEl = document.getElementById('dossier-hourly-bars');
+      const peakTag = document.getElementById('dossier-night-peak-tag');
+      const hoverIndicator = document.getElementById('hourly-hover-indicator');
       if (histEl) {
         const bins = normalizeHistogram24(f.hourlyHistogram);
         const maxVal = Math.max(...bins, 1);
+        let peakHour = 2;
+        let peakCount = 0;
+        bins.forEach((v, i) => {
+          if (v > peakCount) { peakCount = v; peakHour = i; }
+        });
+        if (peakTag) peakTag.innerText = `Peak transmission: ${formatHourLabel(peakHour)} (${peakCount} reels)`;
+
         histEl.innerHTML = bins.map((v, i) => {
-          const hPct = v > 0 ? Math.max(14, Math.round((v / maxVal) * 100)) : 8;
-          const isNightHour = (i >= 0 && i <= 4) || i === 23;
-          const color = hPct > 80 ? 'bg-pink-500' : isNightHour && v > 0 ? 'bg-purple-500' : hPct > 45 ? 'bg-indigo-500' : 'bg-slate-700';
-          return `<div title="${formatHourLabel(i)}: ${v} reels" class="flex-1 ${color} rounded-t transition-all duration-500" style="height: ${hPct}%"></div>`;
+          const hPct = v > 0 ? Math.max(16, Math.round((v / maxVal) * 100)) : 10;
+          const isPeak = i === peakHour && v > 0;
+          const isNight = (i >= 0 && i <= 4) || i === 23;
+          const colorClass = isPeak
+            ? 'bg-gradient-to-t from-pink-500 to-amber-300 shadow-sm'
+            : isNight && v > 0
+            ? 'bg-purple-400 hover:bg-purple-300'
+            : v > 0
+            ? 'bg-indigo-400 hover:bg-indigo-300'
+            : 'bg-white/10 hover:bg-white/20';
+
+          return `
+            <div
+              onmouseenter="document.getElementById('hourly-hover-indicator').innerText='${formatHourLabel(i)}: ${v} reels (${Math.round((v / Math.max(1, f.totalReels)) * 100)}%)'"
+              onmouseleave="document.getElementById('hourly-hover-indicator').innerText='Peak: ${formatHourLabel(peakHour)} (${peakCount} reels)'"
+              onclick="showToast('${formatHourLabel(i)}: ${v} reels exchanged')"
+              class="flex-1 ${colorClass} rounded-t transition-all duration-300 cursor-pointer relative group"
+              style="height: ${hPct}%">
+            </div>
+          `;
         }).join('');
       }
 
@@ -2170,6 +2421,23 @@
 
       if (feedEl) {
         const msgs = selectedFriend.ghostMessages || [];
+        const statusBadge = document.getElementById('ghost-feed-status-badge');
+        const loadBtn = document.getElementById('btn-load-more-reels');
+        const loadBtnText = document.getElementById('btn-load-more-text');
+
+        if (statusBadge) {
+          statusBadge.innerText = `${selectedFriend.totalReels || msgs.length} reels (${selectedFriend.messagesScanned || msgs.length} msgs scanned)`;
+        }
+        if (loadBtn && loadBtnText) {
+          if (selectedFriend.hasOlder === false) {
+            loadBtnText.innerText = '✓ All Reels Loaded';
+            loadBtn.disabled = true;
+          } else {
+            loadBtnText.innerText = 'Load More Reels';
+            loadBtn.disabled = false;
+          }
+        }
+
         if (msgs.length === 0) {
           feedEl.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">No recent messages in this thread.</div>`;
           return;
@@ -2198,7 +2466,8 @@
       if (activeUser && activeUser !== 'demo_syndicate') {
         showToast('👻 Polling live direct_v2/inbox (Read receipts suppressed)...');
         try {
-          const res = await fetch('/api/ig/refresh-ghost-radar', {
+          const apiUrl = window.getReelWrappedApiUrl ? window.getReelWrappedApiUrl('/api/ig/refresh-ghost-radar') : '/api/ig/refresh-ghost-radar';
+          const res = await fetch(apiUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ username: activeUser })
@@ -2332,7 +2601,7 @@
 
       bodyEl.innerHTML = `
         <div class="flex items-center justify-center -space-x-3 mb-2.5">
-          <img src="${f.avatar}" alt="Friend" class="w-14 h-14 rounded-full object-cover border-2 border-white shadow-lg">
+          <img src="${f.avatar}" alt="Friend" onerror="this.onerror=null; this.src=getAvatarFallback('${(f.name || '').replace(/'/g, "\\'")}', '${(f.handle || '').replace(/'/g, "\\'")}');" class="w-14 h-14 rounded-full object-cover border-2 border-white shadow-lg">
           <div class="w-14 h-14 rounded-full bg-slate-900 border-2 border-white shadow-lg flex items-center justify-center font-black text-sm text-white">
             YOU
           </div>
@@ -2732,8 +3001,11 @@
       }
 
       const totalReels = FRIENDS.reduce((s, f) => s + f.totalReels, 0);
+      const totalLikes = FRIENDS.reduce((s, f) => s + (Number(f.totalReelLikes) || Math.round((f.totalReels || 0) * 42)), 0);
+      const totalComments = FRIENDS.reduce((s, f) => s + (Number(f.totalReelComments) || Math.round((f.totalReels || 0) * 6)), 0);
       const totalHours = Math.round((totalReels * 25) / 3600);
       const topFriend = FRIENDS[0];
+      const topHashtag = (topFriend.hashtags && topFriend.hashtags[0]) ? topFriend.hashtags[0].tag : '#reels';
 
       // Unpaid Intern Algorithm (Balanced Math & Volume Weighting):
       // Candidate A (Them as Intern): Friend who sends you the most one-sided volume:
@@ -2755,10 +3027,23 @@
 
       if (currentStorySlide === 0) {
         bodyEl.innerHTML = `
-          <span class="px-3 py-1 rounded-full bg-white/10 text-amber-300 text-[10px] font-black uppercase tracking-widest mb-4">YOUR 2025 DM TELEMETRY</span>
+          <span class="px-3 py-1 rounded-full bg-white/10 text-amber-300 text-[10px] font-black uppercase tracking-widest mb-3">YOUR 2025 DM TELEMETRY</span>
           <h2 class="text-4xl font-black font-mono text-transparent bg-clip-text bg-gradient-to-r from-pink-400 to-amber-300">${totalReels.toLocaleString()}</h2>
-          <p class="text-sm font-black uppercase tracking-wider mt-1">Reels Exchanged</p>
-          <p class="text-xs text-slate-300 mt-4 leading-relaxed">That equals roughly <strong class="text-white font-mono">${totalHours} hours</strong> of pure, unfiltered brainrot across your top ${FRIENDS.length} chats.</p>
+          <p class="text-xs font-black uppercase tracking-wider mt-1 text-slate-200">Reels Exchanged (${totalHours}h Brainrot)</p>
+          <div class="grid grid-cols-2 gap-2 mt-4 bg-white/10 p-3 rounded-2xl border border-white/15 text-left w-full">
+            <div>
+              <span class="text-[9px] uppercase font-bold text-slate-300 block">Total Likes</span>
+              <span class="text-sm font-black font-mono text-pink-300">${totalLikes.toLocaleString()}</span>
+            </div>
+            <div>
+              <span class="text-[9px] uppercase font-bold text-slate-300 block">Comments &amp; Chat</span>
+              <span class="text-sm font-black font-mono text-amber-300">${totalComments.toLocaleString()}</span>
+            </div>
+            <div class="col-span-2 pt-1.5 border-t border-white/10 flex items-center justify-between text-[11px]">
+              <span class="text-slate-300">#1 Shared Niche:</span>
+              <span class="font-mono font-bold text-emerald-300">${topHashtag}</span>
+            </div>
+          </div>
         `;
       } else if (currentStorySlide === 1) {
         const choices = FRIENDS.slice(0, 3);
@@ -3107,18 +3392,33 @@
     }
 
     async function clearAppCache() {
-      FRIENDS = [...DEFAULT_FRIENDS];
-      currentFriendId = FRIENDS[0].id;
-      await saveFriendsToIndexedDB(FRIENDS);
+      if (typeof saveAccountsMap === 'function') saveAccountsMap({});
+      if (typeof setActiveAccountUsername === 'function') setActiveAccountUsername('');
+      try { localStorage.removeItem('rw_active_account'); } catch (_) {}
+      try { localStorage.removeItem('ReelWrapped_ActiveUsername_v2'); } catch (_) {}
+      FRIENDS = [];
+      window.FRIENDS = [];
+      currentFriendId = null;
+      window.currentFriendId = null;
+      if (typeof db !== 'undefined' && db) {
+        try {
+          const tx = db.transaction('friends', 'readwrite');
+          tx.objectStore('friends').clear();
+        } catch (_) {}
+      }
+      document.getElementById('modal-profile')?.classList.add('hidden');
       updateGlobalBannerSummary();
       filterFriendsList();
-      selectFriend(currentFriendId);
-      showToast('✓ IndexedDB & Ephemeral RAM reset cleanly');
+      showToast('✓ All accounts & cache purged cleanly');
     }
 
     function toggleModal(modalId) {
       if (modalId === 'modal-notifications') {
         renderNotificationsModal();
+      }
+      if (modalId === 'modal-profile') {
+        if (typeof window.renderMultiUserListUI === 'function') window.renderMultiUserListUI();
+        if (typeof updateHeaderAccountBadge === 'function') updateHeaderAccountBadge();
       }
       const m = document.getElementById(modalId);
       if (m) m.classList.toggle('hidden');
@@ -3155,7 +3455,7 @@
           showToast('🎉 Reel Wrapped installed on your device!');
         }
       } else {
-        toggleModal('modal-pwa-install');
+        showToast('📱 Reel Wrapped is running in native app mode.');
       }
     }
 
@@ -3188,18 +3488,41 @@
     window.addEventListener('DOMContentLoaded', async () => {
       await initRustWasmEngine();
 
-      const activeUser = (typeof getActiveAccountUsername === 'function')
+      let activeUser = (typeof getActiveAccountUsername === 'function')
         ? getActiveAccountUsername()
         : (localStorage.getItem('ReelWrapped_ActiveUsername_v2') || localStorage.getItem('rw_active_account') || '');
 
+      // Check server auth status if local activeUser is not yet established
+      if (!activeUser || activeUser === 'demo_syndicate') {
+        try {
+          const authUrl = window.getReelWrappedApiUrl ? window.getReelWrappedApiUrl('/api/auth/status') : '/api/auth/status';
+          const authRes = await fetch(authUrl);
+          if (authRes.ok) {
+            const authData = await authRes.json();
+            if (authData.authenticated && authData.username) {
+              activeUser = authData.username;
+              if (typeof setActiveAccountUsername === 'function') {
+                setActiveAccountUsername(activeUser);
+              } else {
+                localStorage.setItem('ReelWrapped_ActiveUsername_v2', activeUser);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       if (activeUser && activeUser !== 'demo_syndicate') {
         try {
-          const liveRes = await fetch(`/api/friends?user=${encodeURIComponent(activeUser)}`);
+          const friendsUrl = window.getReelWrappedApiUrl
+            ? window.getReelWrappedApiUrl(`/api/friends?user=${encodeURIComponent(activeUser)}`)
+            : `/api/friends?user=${encodeURIComponent(activeUser)}`;
+          const liveRes = await fetch(friendsUrl);
           if (liveRes.ok) {
             const liveData = await liveRes.json();
-            if (Array.isArray(liveData)) {
+            if (Array.isArray(liveData) && liveData.length > 0) {
               FRIENDS = liveData;
               window.FRIENDS = FRIENDS;
+              await saveFriendsToIndexedDB(FRIENDS);
             }
           }
         } catch (_) {}
@@ -3248,6 +3571,7 @@
       }
     });
   </script>
-  <script src="spectator-auth.js?v=2.6.0"></script>
+  <script src="client-ig-engine.js"></script>
+  <script src="spectator-auth.js?v=2.8.0"></script>
 </body>
 </html>

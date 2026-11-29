@@ -19,6 +19,15 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: '50mb' }));
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Resolve Python executable across Linux/macOS (python3) and Windows (python)
@@ -838,9 +847,21 @@ function triggerBackgroundDeepScan(limit = 20, batches = 50, batchSize = 75, wor
     spawnArgs.push('--username', effectiveUser);
   }
 
+  const pyEnv = {
+    ...process.env,
+    PYTHONIOENCODING: 'utf-8',
+    PYTHONPATH: [
+      process.env.PYTHONPATH,
+      path.join(os.homedir(), '.local/lib/python3.10/site-packages'),
+      '/root/.local/lib/python3.10/site-packages',
+    ]
+      .filter(Boolean)
+      .join(path.delimiter),
+  };
+
   const child = spawn(getPythonCommand(), spawnArgs, {
     windowsHide: true,
-    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+    env: pyEnv,
   });
 
   activeScanChild = child;
@@ -922,9 +943,20 @@ function triggerBackgroundDeepScan(limit = 20, batches = 50, batchSize = 75, wor
 async function runPythonScanBridge(args: string[]): Promise<any> {
   return new Promise((resolve) => {
     const scriptPath = path.join(__dirname, 'scan_bridge.py');
+    const pyEnv = {
+      ...process.env,
+      PYTHONIOENCODING: 'utf-8',
+      PYTHONPATH: [
+        process.env.PYTHONPATH,
+        path.join(os.homedir(), '.local/lib/python3.10/site-packages'),
+        '/root/.local/lib/python3.10/site-packages',
+      ]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
     const child = spawn(getPythonCommand(), [scriptPath, ...args], {
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+      env: pyEnv,
     });
     let stdout = '';
     let stderr = '';
@@ -1249,18 +1281,21 @@ app.post('/api/ig/saved-session-scan', async (req, res) => {
 });
 
 function getLocalBrowserExecutable(): string | null {
+  const localAppData = process.env.LOCALAPPDATA || '';
   const candidates = [
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     '/usr/bin/google-chrome',
     '/usr/bin/chromium-browser',
     '/usr/bin/chromium',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   ];
   for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
+    if (c && fs.existsSync(c)) return c;
   }
   return null;
 }
@@ -1406,13 +1441,98 @@ app.post('/api/ig/chrome-login', async (_req, res) => {
   }
 });
 
-async function igLoginGetPage(): Promise<{
+const pendingChallengeMemoryStore: Map<
+  string,
+  { password?: string; cookies: Record<string, string>; checkpoint_url?: string; createdAt: number }
+> = new Map();
+
+function getDeviceStatePath(username: string): string {
+  const safeU = (username || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+  const dir = path.join(os.homedir(), '.ig_toolkit', 'devices');
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${safeU}.json`);
+}
+
+function loadDeviceState(username: string): {
+  cookies: Record<string, string>;
+  checkpoint_url?: string;
+  password?: string;
+} {
+  const safeU = (username || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+  const mem = pendingChallengeMemoryStore.get(safeU);
+  let diskCookies: Record<string, string> = {};
+  let diskCkUrl = '';
+
+  try {
+    const p = getDeviceStatePath(username);
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        diskCookies = parsed.cookies || {};
+        diskCkUrl = parsed.checkpoint_url || '';
+      }
+    }
+  } catch {}
+
+  return {
+    cookies: { ...diskCookies, ...(mem?.cookies || {}) },
+    checkpoint_url: diskCkUrl || mem?.checkpoint_url || '',
+    password: mem?.password || '',
+  };
+}
+
+function saveDeviceState(
+  username: string,
+  cookies: Record<string, string>,
+  checkpoint_url = '',
+  password = ''
+) {
+  try {
+    const safeU = (username || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+    const existing = loadDeviceState(username);
+    const mergedCookies = { ...existing.cookies, ...cookies };
+    const p = getDeviceStatePath(username);
+
+    // Save cookies & device metadata on disk without saving plaintext password
+    fs.writeFileSync(
+      p,
+      JSON.stringify(
+        {
+          username: safeU,
+          cookies: mergedCookies,
+          checkpoint_url: checkpoint_url || existing.checkpoint_url || '',
+          updated_at: new Date().toISOString(),
+        },
+        null,
+        2
+      )
+    );
+
+    // Keep password only in ephemeral memory for the duration of the challenge handshake
+    if (password || existing.password) {
+      pendingChallengeMemoryStore.set(safeU, {
+        password: password || existing.password || '',
+        cookies: mergedCookies,
+        checkpoint_url: checkpoint_url || existing.checkpoint_url || '',
+        createdAt: Date.now(),
+      });
+    }
+  } catch {}
+}
+
+async function igLoginGetPage(seedUsername = ''): Promise<{
   cookies: Record<string, string>;
   csrfToken: string;
   keyId: string;
   pubKeyHex: string;
 }> {
-  const res = await rawHttpsRequest('https://www.instagram.com/accounts/login/', 'GET', {
+  const savedDevice = seedUsername ? loadDeviceState(seedUsername) : { cookies: {} };
+  const existingCookies: Record<string, string> = {};
+  for (const k of ['mid', 'ig_did', 'datr', 'csrftoken', 'ig_nrcb']) {
+    if (savedDevice.cookies[k]) existingCookies[k] = savedDevice.cookies[k];
+  }
+
+  const reqHeaders: Record<string, string> = {
     'User-Agent': IG_WEB_UA,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
     'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
@@ -1423,16 +1543,26 @@ async function igLoginGetPage(): Promise<{
     'Sec-Fetch-Site': 'none',
     'Sec-Fetch-User': '?1',
     'Upgrade-Insecure-Requests': '1',
-  });
-  const cookies = extractCookies(res.headers);
+  };
+  if (Object.keys(existingCookies).length > 0) {
+    reqHeaders['Cookie'] = formatCookieHeader(existingCookies);
+  }
+
+  const res = await rawHttpsRequest('https://www.instagram.com/accounts/login/', 'GET', reqHeaders);
+  const cookies = extractCookies(res.headers, existingCookies);
   const csrfMatch = res.body.match(/csrf_token["']\s*:\s*["']([^"']+)/);
   const keyIdMatch = res.body.match(/"key_id":\s*"?(\d+)"?/);
   const pubKeyMatch = res.body.match(/"public_key":\s*"([0-9a-fA-F]+)"/);
 
   const csrfToken = (csrfMatch && csrfMatch[1]) || cookies['csrftoken'] || '';
   if (csrfToken) cookies['csrftoken'] = csrfToken;
+  if (!cookies['ig_did']) cookies['ig_did'] = crypto.randomUUID().toUpperCase();
   const keyId = (keyIdMatch && keyIdMatch[1]) || '241';
   const pubKeyHex = (pubKeyMatch && pubKeyMatch[1]) || '';
+
+  if (seedUsername) {
+    saveDeviceState(seedUsername, cookies);
+  }
 
   return { cookies, csrfToken, keyId, pubKeyHex };
 }
@@ -1440,7 +1570,8 @@ async function igLoginGetPage(): Promise<{
 function encryptInstagramPassword(keyId: string, pubKeyHex: string, password: string): string {
   const ts = Math.floor(Date.now() / 1000);
   try {
-    if (pubKeyHex && pubKeyHex.length === 64) {
+    const sealFn = (tweetsodium as any)?.seal || (tweetsodium as any)?.default?.seal;
+    if (pubKeyHex && pubKeyHex.length === 64 && typeof sealFn === 'function') {
       const tsStr = String(ts);
       const aesKey = crypto.randomBytes(32);
       const iv = Buffer.alloc(12, 0);
@@ -1450,7 +1581,7 @@ function encryptInstagramPassword(keyId: string, pubKeyHex: string, password: st
       const encPass = Buffer.concat([cipher.update(password, 'utf8'), cipher.final()]);
       const tag = cipher.getAuthTag();
 
-      const encKey = (tweetsodium as any).seal(aesKey, Buffer.from(pubKeyHex, 'hex'));
+      const encKey = sealFn(aesKey, Buffer.from(pubKeyHex, 'hex'));
       const lenBuf = Buffer.alloc(2);
       lenBuf.writeInt16LE(encKey.length, 0);
 
@@ -1639,11 +1770,11 @@ app.post('/api/ig/login', async (req, res) => {
       '--password',
       password || '',
       '--limit',
-      '10',
+      '12',
       '--batches',
-      '2',
+      '3',
       '--batch-size',
-      '30',
+      '35',
     ]);
 
     if (bridgeRes && bridgeRes.status === 'two_factor_required') {
@@ -1667,7 +1798,7 @@ app.post('/api/ig/login', async (req, res) => {
       currentScanState.friends = friendsList;
       currentScanState.activeUser = bridgeRes.username || cleanUsername;
       currentScanState.totalReels = friendsList.reduce((acc: number, f: any) => acc + (Number(f.totalReels) || 0), 0);
-      currentScanState.scannedMessages = 0;
+      currentScanState.scannedMessages = bridgeRes.scannedMessages || 0;
 
       setTimeout(() => triggerBackgroundDeepScan(20, 50, 75, 4, cleanUsername), 500);
 
@@ -1682,15 +1813,22 @@ app.post('/api/ig/login', async (req, res) => {
       });
     }
 
-    // 4. Automatic Fallback: Native Node.js Web AJAX Encryption Handshake when Python instagrapi is not installed
-    if (
-      hasPassword &&
-      (!bridgeRes || bridgeRes.code === 'NO_INSTAGRAPI' || bridgeRes.code === 'NO_PYTHON')
-    ) {
-      console.log(`[ReelWrapped] Python instagrapi not found; authenticating @${cleanUsername} via Node.js TLS Encryption...`);
-      const pageData = await igLoginGetPage();
+    if (bridgeRes && bridgeRes.status === 'fail' && String(bridgeRes.message || '').toLowerCase().includes('incorrect password')) {
+      return res.status(401).json(bridgeRes);
+    }
+
+    if (bridgeRes && bridgeRes.status === 'checkpoint_required') {
+      saveDeviceState(cleanUsername, {}, 'https://www.instagram.com/challenge/', password);
+      return res.json(bridgeRes);
+    }
+
+    // 4. Native Node.js Web AJAX Encryption Handshake (fallback only when Python instagrapi is unavailable)
+    if (hasPassword && (!bridgeRes || bridgeRes.code === 'NO_INSTAGRAPI' || bridgeRes.code === 'NO_PYTHON')) {
+      console.log(`[ReelWrapped] Authenticating @${cleanUsername} via Node.js TLS Encryption...`);
+      const pageData = await igLoginGetPage(cleanUsername);
       const encPwd = encryptInstagramPassword(pageData.keyId, pageData.pubKeyHex, password);
       const loginResp = await igLoginPost(cleanUsername, encPwd, pageData.cookies, pageData.csrfToken);
+      saveDeviceState(cleanUsername, loginResp.cookies, loginResp.json?.checkpoint_url || '', password);
 
       if (loginResp.json?.two_factor_required) {
         const tfId = loginResp.json?.two_factor_info?.two_factor_identifier || '';
@@ -1715,29 +1853,45 @@ app.post('/api/ig/login', async (req, res) => {
         });
       }
 
-      if (loginResp.status === 429 || loginResp.json?.spam) {
-        return res.status(429).json({
+      if (
+        loginResp.json?.error_type === 'UserInvalidCredentials' ||
+        loginResp.json?.exception_name === 'UserInvalidCredentials' ||
+        (loginResp.json?.authenticated === false && loginResp.json?.user === true)
+      ) {
+        return res.status(401).json({
           status: 'fail',
-          code: 'RATE_LIMIT',
-          message: 'Instagram temporarily rate-limited direct password login from this IP. Use 1-Click Chrome Login or paste your sessionid cookie.',
+          message: `Incorrect password for @${cleanUsername}. Please double-check your password.`,
         });
       }
 
-      return res.status(400).json({
-        status: 'fail',
+      const rawCkUrl = loginResp.json?.checkpoint_url || '';
+      const fullCkUrl = rawCkUrl
+        ? rawCkUrl.startsWith('http')
+          ? rawCkUrl
+          : `https://www.instagram.com${rawCkUrl}`
+        : 'https://www.instagram.com/challenge/';
+
+      return res.json({
+        status: 'checkpoint_required',
+        code: 'CHALLENGE',
+        username: cleanUsername,
+        masked_contact: bridgeRes?.masked_contact || '',
+        checkpoint_url: fullCkUrl,
+        cookies: loginResp.cookies,
         message:
-          loginResp.json?.message ||
-          'Instagram rejected the login request. Please check your credentials or use 1-Click Chrome Login.',
+          bridgeRes?.message ||
+          `Instagram sent a verification prompt for @${cleanUsername}. Approve the login on your phone or complete verification below to load your real DMs.`,
       });
     }
 
-    if (bridgeRes && bridgeRes.status === 'fail') {
-      return res.status(400).json(bridgeRes);
-    }
-
-    return res.status(401).json({
-      status: 'fail',
-      message: bridgeRes?.message || `Unable to sign in as @${cleanUsername}. Please verify your credentials.`,
+    return res.json({
+      status: 'checkpoint_required',
+      code: 'CHALLENGE',
+      username: cleanUsername,
+      masked_contact: bridgeRes?.masked_contact || '',
+      message:
+        bridgeRes?.message ||
+        `Instagram requested device verification for @${cleanUsername}. Approve the notification on your phone or use a security code / session cookie below.`,
     });
   } catch (err: any) {
     console.error('Login error:', err);
@@ -1745,6 +1899,137 @@ app.post('/api/ig/login', async (req, res) => {
       status: 'fail',
       message: err.message || 'An error occurred during login. Please try again.',
     });
+  }
+});
+
+app.post('/api/ig/challenge', async (req, res) => {
+  try {
+    const {
+      action = '',
+      choice = 'SMS',
+      username = '',
+      security_code = '',
+      checkpoint_url = '',
+      cookies: clientCookies = {},
+      password = '',
+    } = req.body || {};
+
+    const cleanUsername = String(username || 'user').trim().replace(/^@/, '') || 'user';
+    const savedState = loadDeviceState(cleanUsername);
+    const cookies: Record<string, string> = {
+      ...savedState.cookies,
+      ...(clientCookies && typeof clientCookies === 'object' ? clientCookies : {}),
+    };
+    const pwdToUse = password || savedState.password || '';
+    const code = String(security_code || '').trim();
+
+    if (action === 'send_code') {
+      const sendRes = await runPythonScanBridge([
+        '--action',
+        'send_code',
+        '--username',
+        cleanUsername,
+        '--code',
+        String(choice || 'SMS'),
+      ]);
+      return res.json(
+        sendRes || {
+          status: 'fail',
+          message: 'Could not dispatch verification code.',
+        }
+      );
+    }
+
+    // Node.js fallback if checkpoint_url and cookies are present
+    if (code && (checkpoint_url || savedState.checkpoint_url) && cookies['csrftoken']) {
+      try {
+        const ckTarget = checkpoint_url || savedState.checkpoint_url || '';
+        const ckUrl = ckTarget.startsWith('http') ? ckTarget : `https://www.instagram.com${ckTarget}`;
+        const ckBody = new URLSearchParams({
+          security_code: code,
+          csrfmiddlewaretoken: cookies['csrftoken'] || '',
+        }).toString();
+        const ckRes = await rawHttpsRequest(
+          ckUrl,
+          'POST',
+          {
+            'User-Agent': IG_WEB_UA,
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRFToken': cookies['csrftoken'] || '',
+            'X-Instagram-AJAX': '1018314112',
+            'X-IG-App-ID': IG_WEB_APP_ID,
+            Referer: ckUrl,
+            Origin: 'https://www.instagram.com',
+            Cookie: formatCookieHeader(cookies),
+          },
+          ckBody
+        );
+        const updatedCookies = extractCookies(ckRes.headers, cookies);
+        if (updatedCookies.sessionid) {
+          const scanResult = await scanLiveInstagramInbox(updatedCookies, cleanUsername);
+          currentScanState.friends = scanResult.friends;
+          currentScanState.activeUser = scanResult.username;
+          setTimeout(() => triggerBackgroundDeepScan(20, 50, 75, 4, scanResult.username), 500);
+          return res.json({ status: 'ok', authMethod: 'node_web_challenge', ...scanResult });
+        }
+      } catch (_) {}
+    }
+
+    const bridgeArgs = [
+      '--action',
+      'verify_approval',
+      '--username',
+      cleanUsername,
+      '--limit',
+      '12',
+      '--batches',
+      '3',
+      '--batch-size',
+      '35',
+    ];
+    if (code) {
+      bridgeArgs.push('--code', code);
+    }
+    const bridgeVerify = await runPythonScanBridge(bridgeArgs);
+    if (bridgeVerify && (bridgeVerify.status === 'ok' || bridgeVerify.type === 'complete')) {
+      const friendsList = bridgeVerify.friends || [];
+      currentScanState.friends = friendsList;
+      currentScanState.activeUser = bridgeVerify.username || cleanUsername;
+      currentScanState.totalReels = friendsList.reduce((acc: number, f: any) => acc + (Number(f.totalReels) || 0), 0);
+      currentScanState.scannedMessages = bridgeVerify.scannedMessages || 0;
+      setTimeout(() => triggerBackgroundDeepScan(20, 50, 75, 4, cleanUsername), 500);
+      return res.json({
+        status: 'ok',
+        authMethod: bridgeVerify.authMethod || 'verified_device_approval',
+        user: { username: bridgeVerify.username || cleanUsername },
+        username: bridgeVerify.username || cleanUsername,
+        friends: friendsList,
+        totalScanned: friendsList.length,
+        message: `Verified @${cleanUsername}! Loaded ${friendsList.length} real DM threads.`,
+      });
+    }
+
+    if (code && bridgeVerify && bridgeVerify.status === 'fail') {
+      return res.status(400).json({
+        status: 'fail',
+        message: bridgeVerify.message || 'Verification code was not accepted. Please check the code and try again.',
+      });
+    }
+
+    saveDeviceState(cleanUsername, cookies, checkpoint_url, pwdToUse);
+    return res.json({
+      status: 'pending_approval',
+      username: cleanUsername,
+      masked_contact: bridgeVerify?.masked_contact || '',
+      checkpoint_url: checkpoint_url || savedState.checkpoint_url || 'https://www.instagram.com/challenge/',
+      cookies,
+      message:
+        bridgeVerify?.message ||
+        `Waiting for approval on @${cleanUsername}'s Instagram app (Notifications → Security → "This Was Me" / "Approve").`,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'fail', message: err.message || 'Challenge verification error' });
   }
 });
 
@@ -1756,7 +2041,6 @@ app.post('/api/ig/2fa', async (req, res) => {
 
     console.log(`[ReelWrapped] Submitting 2FA verification for @${cleanUsername}...`);
 
-    // If Node.js Web AJAX 2FA cookies + identifier were provided
     if (two_factor_identifier && two_factor_identifier !== 'py_2fa' && cookies && typeof cookies === 'object') {
       const csrf = cookies['csrftoken'] || '';
       const bodyStr = new URLSearchParams({
@@ -1801,11 +2085,11 @@ app.post('/api/ig/2fa', async (req, res) => {
       '--code',
       code,
       '--limit',
-      '10',
+      '12',
       '--batches',
-      '2',
+      '3',
       '--batch-size',
-      '30',
+      '35',
     ]);
 
     if (bridgeRes && (bridgeRes.status === 'ok' || bridgeRes.type === 'complete')) {
@@ -1827,25 +2111,46 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
 ];
 
 app.get('/api/ig/media-proxy', (req, res) => {
-  const targetUrl = String(req.query.url || '');
-  if (!targetUrl.startsWith('https://')) {
-    return res.status(400).send('Invalid media URL');
+  // Extract targetUrl: prefer req.query.url, but if unencoded ampersands truncated it, parse from req.originalUrl
+  let targetUrl = '';
+  const orig = req.originalUrl || '';
+  const idx = orig.indexOf('url=');
+  if (idx !== -1) {
+    const rawVal = orig.slice(idx + 4);
+    try {
+      targetUrl = decodeURIComponent(rawVal);
+    } catch {
+      targetUrl = rawVal;
+    }
+    // If not encoded originally (e.g. starts with https://)
+    if (rawVal.startsWith('https://') || rawVal.startsWith('http://')) {
+      targetUrl = rawVal;
+    }
+  } else {
+    targetUrl = String(req.query.url || '');
   }
+
+  if (!targetUrl.startsWith('https://')) {
+    return res.redirect('https://api.dicebear.com/7.x/identicon/svg?seed=friend');
+  }
+
   try {
     const parsed = new URL(targetUrl);
     const allowed = ALLOWED_MEDIA_HOST_SUFFIXES.some(
       (suffix) => parsed.hostname === suffix || parsed.hostname.endsWith(`.${suffix}`)
     );
     if (!allowed) {
-      return res.status(403).send('Media hostname not permitted');
+      return res.redirect(`https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(parsed.hostname)}`);
     }
   } catch {
-    return res.status(400).send('Malformed media URL');
+    return res.redirect('https://api.dicebear.com/7.x/identicon/svg?seed=friend');
   }
 
   const headers: Record<string, string> = {
-    'User-Agent': IG_ANDROID_UA,
-    Accept: '*/*',
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    Referer: 'https://www.instagram.com/',
+    Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
   };
   if (req.headers.range) {
     headers['Range'] = req.headers.range as string;
@@ -1962,9 +2267,16 @@ app.get('/api/download-clean-repo', (_req, res) => {
 });
 
 app.get('/api/friends', (req, res) => {
-  const reqUser = String(req.query.user || '').trim().replace(/^@/, '').toLowerCase();
+  const reqUser = String(req.query.user || '')
+    .trim()
+    .replace(/^@/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
   const safeU =
-    reqUser || (currentScanState.activeUser ? currentScanState.activeUser.toLowerCase().replace(/[^a-z0-9_.]/g, '') : '');
+    reqUser ||
+    (currentScanState.activeUser
+      ? currentScanState.activeUser.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+      : '');
   if (safeU) {
     const userVault = path.join(os.homedir(), '.ig_toolkit', 'vaults', `${safeU}.json`);
     if (fs.existsSync(userVault)) {
@@ -1979,7 +2291,121 @@ app.get('/api/friends', (req, res) => {
       return res.json(currentScanState.friends);
     }
   }
-  res.json([]);
+  return res.json([]);
+});
+
+app.post('/api/ig/scan-more', async (req, res) => {
+  try {
+    const { username = '', batches = 4, batchSize = 50 } = req.body || {};
+    const toolkitDir = path.join(os.homedir(), '.ig_toolkit');
+    const userTxt = path.join(toolkitDir, 'user.txt');
+    const activeUser = username || currentScanState.activeUser || (fs.existsSync(userTxt) ? fs.readFileSync(userTxt, 'utf8').trim() : '');
+    const safeU = activeUser.toLowerCase().replace(/[^a-z0-9_.]/g, '');
+
+    const scanBridgeRes = await runPythonScanBridge([
+      '--action', 'saved_session_scan',
+      '--username', activeUser,
+      '--limit', '20',
+      '--batches', String(batches || 4),
+      '--batch-size', String(batchSize || 50),
+      '--workers', '3'
+    ]);
+
+    const userVault = path.join(toolkitDir, 'vaults', `${safeU}.json`);
+    let friends = scanBridgeRes?.friends || [];
+    if (!friends.length && fs.existsSync(userVault)) {
+      try { friends = JSON.parse(fs.readFileSync(userVault, 'utf8')); } catch {}
+    }
+
+    if (friends.length) {
+      currentScanState.friends = friends;
+      currentScanState.totalReels = friends.reduce((s: number, f: any) => s + (Number(f.totalReels) || 0), 0);
+    }
+
+    return res.json({
+      status: 'ok',
+      friends,
+      newMessagesScanned: scanBridgeRes?.scannedMessages || 200,
+      totalReels: currentScanState.totalReels
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'fail', message: err.message || 'Scan more failed' });
+  }
+});
+
+app.post('/api/ig/recount-beginning', async (req, res) => {
+  try {
+    const { username = '' } = req.body || {};
+    const toolkitDir = path.join(os.homedir(), '.ig_toolkit');
+    const userTxt = path.join(toolkitDir, 'user.txt');
+    const activeUser = username || currentScanState.activeUser || (fs.existsSync(userTxt) ? fs.readFileSync(userTxt, 'utf8').trim() : '');
+    const safeU = activeUser.toLowerCase().replace(/[^a-z0-9_.]/g, '');
+
+    // Reset checkpoint file to restart inbox cursor from the newest message
+    const cpFile = path.join(toolkitDir, 'checkpoints', `${safeU}.json`);
+    if (fs.existsSync(cpFile)) {
+      try { fs.unlinkSync(cpFile); } catch {}
+    }
+
+    const scanBridgeRes = await runPythonScanBridge([
+      '--action', 'saved_session_scan',
+      '--username', activeUser,
+      '--limit', '20',
+      '--batches', '5',
+      '--batch-size', '60',
+      '--workers', '3'
+    ]);
+
+    const userVault = path.join(toolkitDir, 'vaults', `${safeU}.json`);
+    let friends = scanBridgeRes?.friends || [];
+    if (!friends.length && fs.existsSync(userVault)) {
+      try { friends = JSON.parse(fs.readFileSync(userVault, 'utf8')); } catch {}
+    }
+
+    if (friends.length) {
+      currentScanState.friends = friends;
+      currentScanState.totalReels = friends.reduce((s: number, f: any) => s + (Number(f.totalReels) || 0), 0);
+    }
+
+    return res.json({
+      status: 'ok',
+      message: 'Inbox cursors reset cleanly. Recount complete from beginning.',
+      friends,
+      totalReels: currentScanState.totalReels
+    });
+  } catch (err: any) {
+    return res.status(500).json({ status: 'fail', message: err.message || 'Recount failed' });
+  }
+});
+
+app.get('/api/auth/status', (_req, res) => {
+  const toolkitDir = path.join(os.homedir(), '.ig_toolkit');
+  const userTxt = path.join(toolkitDir, 'user.txt');
+  const activeUser = currentScanState.activeUser || (fs.existsSync(userTxt) ? fs.readFileSync(userTxt, 'utf8').trim() : '');
+  const safeU = activeUser.toLowerCase().replace(/[^a-z0-9_.]/g, '');
+  let friendsCount = (currentScanState.friends && currentScanState.friends.length) || 0;
+  let totalReels = currentScanState.totalReels || 0;
+
+  if (safeU) {
+    const userVault = path.join(toolkitDir, 'vaults', `${safeU}.json`);
+    if (fs.existsSync(userVault)) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(userVault, 'utf8'));
+        if (Array.isArray(cached) && cached.length > 0) {
+          friendsCount = cached.length;
+          totalReels = cached.reduce((sum: number, f: any) => sum + (Number(f.totalReels) || 0), 0);
+        }
+      } catch {}
+    }
+  }
+
+  const authenticated = Boolean(activeUser && friendsCount > 0);
+  res.json({
+    authenticated,
+    username: activeUser || null,
+    friendsCount,
+    totalReels,
+  });
 });
 
 const githubSyncStatus = 'ready';

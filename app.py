@@ -347,10 +347,144 @@ def compile_full_reel_wrapped_dossier(cl: Client, max_threads: int = 12) -> list
     return dossiers
 
 
+def scrape_inbox_with_sessionid(sessionid: str, max_threads: int = 12) -> list:
+    """Zero-dependency stdlib urllib direct_v2/inbox scraper using a sessionid cookie."""
+    import urllib.request
+    import urllib.parse
+
+    clean_sid = urllib.parse.unquote(sessionid.strip())
+    my_pk = clean_sid.split(":")[0] if ":" in clean_sid else ""
+    headers = {
+        "User-Agent": "Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; samsung; SM-G991B; o1s; exynos2100; en_US; 458229258)",
+        "X-IG-App-ID": "936619743392459",
+        "Accept": "*/*",
+        "Cookie": f"sessionid={clean_sid}; ds_user_id={my_pk}",
+    }
+    req = urllib.request.Request(
+        f"https://i.instagram.com/api/v1/direct_v2/inbox/?limit={max_threads}",
+        headers=headers,
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        inbox = json.loads(resp.read().decode("utf-8"))
+
+    threads = inbox.get("inbox", {}).get("threads", [])
+    dossiers = []
+    now = datetime.datetime.now()
+    for idx, t in enumerate(threads, 1):
+        t_id = t.get("thread_id")
+        users = t.get("users", [])
+        other_user = users[0] if users else {}
+        other_pk = str(other_user.get("pk", ""))
+        name = t.get("thread_title") or other_user.get("full_name") or other_user.get("username") or f"Chat_{idx}"
+        handle = f"@{other_user.get('username', name.lower().replace(' ', '_'))}"
+        avatar = other_user.get("profile_pic_url") or ""
+
+        sent = 0
+        rcvd = 0
+        hourly = [0] * 24
+        daily_dates = set()
+        emoji_counter = Counter()
+        creator_counter = Counter()
+        hashtag_counter = Counter()
+        audio_counter = Counter()
+        ghost_messages = []
+
+        items = t.get("items") or []
+        for item in items:
+            is_me = str(item.get("user_id", "")) == my_pk
+            dt = parse_timestamp(item.get("timestamp", 0))
+            if is_reel(item):
+                if is_me:
+                    sent += 1
+                else:
+                    rcvd += 1
+                hourly[dt.hour] += 1
+                daily_dates.add(dt.strftime("%Y-%m-%d"))
+                creator_name = "instagram.creator"
+                reel_url = "https://www.instagram.com/reels/"
+                video_url = ""
+                caption = ""
+                clip_obj = (item.get("clip") or {}).get("clip") or item.get("media_share") or item.get("clip") or {}
+                if isinstance(clip_obj, dict):
+                    u_obj = clip_obj.get("user") or clip_obj.get("owner") or {}
+                    if isinstance(u_obj, dict) and u_obj.get("username"):
+                        creator_name = str(u_obj["username"])
+                        creator_counter[creator_name] += 1
+                    if clip_obj.get("code"):
+                        reel_url = f"https://www.instagram.com/reel/{clip_obj['code']}/"
+                    if isinstance(clip_obj.get("video_versions"), list) and clip_obj["video_versions"]:
+                        video_url = str(clip_obj["video_versions"][0].get("url") or "")
+                audio_counter[(f"Original Audio • @{creator_name}", f"@{creator_name}")] += 1
+                if len(ghost_messages) < 15:
+                    ghost_messages.append({
+                        "time": dt.strftime("%H:%M"),
+                        "sender": "You" if is_me else name[:16],
+                        "is_me": is_me,
+                        "is_reel": True,
+                        "text_or_url": reel_url,
+                        "video_url": video_url,
+                        "caption": caption[:90] if caption else "",
+                        "creator": f"@{creator_name}",
+                    })
+
+        total = sent + rcvd
+        if total > 0:
+            f_ratio = int(round((rcvd / total) * 100))
+            y_ratio = 100 - f_ratio
+            active_streak, best_streak = compute_streak(daily_dates)
+            night_reels = sum(hourly[0:5]) + hourly[23]
+            night_score = min(99, max(0, int(round((night_reels / total) * 180))))
+            top_creators = [
+                {"rank": i, "handle": f"@{c}", "count": cnt, "tag": "Shared Reel Creator"}
+                for i, (c, cnt) in enumerate(creator_counter.most_common(5), 1)
+            ] or [{"rank": 1, "handle": handle, "count": total, "tag": "Direct Thread"}]
+            top_audio = [
+                {"title": t_title, "artist": t_artist, "count": cnt}
+                for (t_title, t_artist), cnt in audio_counter.most_common(5)
+            ]
+            dossiers.append({
+                "id": f"friend_{t_id or idx}",
+                "rank": idx,
+                "name": name,
+                "handle": handle,
+                "avatar": avatar,
+                "totalReels": total,
+                "streak": active_streak if active_streak > 0 else max(1, best_streak),
+                "activeStreak": active_streak,
+                "bestStreak": max(1, best_streak),
+                "friendRatio": f_ratio,
+                "youRatio": y_ratio,
+                "friendCount": rcvd,
+                "youCount": sent,
+                "statusTag": "#1 MUTUAL" if idx == 1 else ("BALANCED" if 45 <= f_ratio <= 55 else "ACTIVE"),
+                "primaryRole": "UNHINGED 3 AM CURATORS" if night_score >= 75 else "SYMMETRICAL ARCHIVIST",
+                "statusSubtitle": f"{name.split()[0]} sends {rcvd / max(1, sent):.1f}x more reels" if rcvd >= sent else f"You send {sent / max(1, rcvd):.1f}x more reels",
+                "nightScore": night_score,
+                "nightTitle": "Certified 3 AM Doomscroll Duo" if night_score >= 75 else "Evening Reel Syndicate",
+                "nightDesc": f"{night_score}% night owl index across {total:,} reels.",
+                "topGenre": "Shared Direct Reels",
+                "responseReflex": "Ghost Mode Verified",
+                "hourlyHistogram": hourly,
+                "seenStatus": "Seen",
+                "unseenCount": 0,
+                "reactions": [{"emoji": "😂", "count": max(1, total // 3)}],
+                "hashtags": [],
+                "audioTracks": top_audio,
+                "creators": top_creators,
+                "ghostMessages": ghost_messages,
+            })
+
+    dossiers.sort(key=lambda x: x["totalReels"], reverse=True)
+    for i, d in enumerate(dossiers, 1):
+        d["rank"] = i
+    VAULT_JSON_FILE.write_text(json.dumps(dossiers, indent=2), encoding="utf-8")
+    return dossiers
+
+
 def serve_local_ui(dossiers: list, port: int = 8765):
     """Serves Reel Wrapped Web UI + live local API on 127.0.0.1:8765 and opens browser."""
     root_dir = Path(__file__).parent
-    payload_bytes = json.dumps(dossiers).encode("utf-8")
+    state = {"payload_bytes": json.dumps(dossiers).encode("utf-8")}
 
     class LocalBridgeHandler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
@@ -366,6 +500,67 @@ def serve_local_ui(dossiers: list, port: int = 8765):
             self._send_cors()
             self.end_headers()
 
+        def do_POST(self):
+            clean_path = self.path.split("?")[0]
+            length = int(self.headers.get("Content-Length", 0))
+            raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+            try:
+                body = json.loads(raw_body)
+            except Exception:
+                body = {}
+
+            if clean_path in ("/api/ig/login", "/api/ig/scan"):
+                username = str(body.get("username") or "").strip().lstrip("@")
+                password = str(body.get("password") or "")
+                sessionid = str(body.get("sessionid") or "").strip()
+                try:
+                    if sessionid:
+                        fresh = scrape_inbox_with_sessionid(sessionid)
+                    else:
+                        cl = get_instagram_client()
+                        cl.login(username, password)
+                        cl.dump_settings(SESSION_FILE)
+                        if username:
+                            USER_FILE.write_text(username, encoding="utf-8")
+                        fresh = compile_full_reel_wrapped_dossier(cl)
+                    state["payload_bytes"] = json.dumps(fresh).encode("utf-8")
+                    resp_bytes = json.dumps({
+                        "status": "ok",
+                        "username": username or "instagram_user",
+                        "authMethod": "python_local_bridge",
+                        "friends": fresh,
+                        "totalScanned": len(fresh),
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self._send_cors()
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(resp_bytes)
+                except TwoFactorRequired as e:
+                    self.send_response(200)
+                    self._send_cors()
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "status": "two_factor_required",
+                        "username": username,
+                        "message": str(e),
+                    }).encode("utf-8"))
+                except Exception as e:
+                    self.send_response(400)
+                    self._send_cors()
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "status": "fail",
+                        "message": str(e),
+                    }).encode("utf-8"))
+                return
+
+            self.send_response(404)
+            self._send_cors()
+            self.end_headers()
+
         def do_GET(self):
             clean_path = self.path.split("?")[0]
             if clean_path.startswith("/api/friends"):
@@ -373,7 +568,7 @@ def serve_local_ui(dossiers: list, port: int = 8765):
                 self._send_cors()
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.end_headers()
-                self.wfile.write(payload_bytes)
+                self.wfile.write(state["payload_bytes"])
             elif clean_path.startswith("/api/status"):
                 self.send_response(200)
                 self._send_cors()

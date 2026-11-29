@@ -15,8 +15,10 @@ reel_wrapped_local_vault.json
 android/
 
 *.apk
+ReelWrapped*.apk
+screen*.png
+*.xml
 
-__pycache__/
 *.pyc
 ReelWrapped*.apk
 

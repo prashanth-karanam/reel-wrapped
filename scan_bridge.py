@@ -10,6 +10,15 @@ from pathlib import Path
 from collections import defaultdict, Counter
 import random
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import base64
+import requests
+
+try:
+    from nacl.public import PublicKey, SealedBox
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    HAS_CRYPTO = True
+except ImportError:
+    HAS_CRYPTO = False
 
 # Ensure UTF-8 stdout on Windows
 if sys.platform == "win32":
@@ -61,11 +70,85 @@ except ImportError:
     sys.exit(1)
 
 
+def encrypt_instagram_password_curve25519(password: str, pub_key_hex: str = "", key_id: int = 243) -> str:
+    if password.startswith("#PWD_"):
+        return password
+    ts = int(time.time())
+    if not pub_key_hex:
+        try:
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+            resp = requests.get("https://www.instagram.com/accounts/login/", headers=headers, timeout=8)
+            km = re.search(r'"key_id":\s*"?(\d+)"?', resp.text)
+            pm = re.search(r'"public_key":\s*"([0-9a-fA-F]+)"', resp.text)
+            if km:
+                key_id = int(km.group(1))
+            if pm:
+                pub_key_hex = pm.group(1)
+        except Exception:
+            pass
+
+    if HAS_CRYPTO and pub_key_hex and len(pub_key_hex) == 64:
+        try:
+            pub_key_bytes = bytes.fromhex(pub_key_hex)
+            pk = PublicKey(pub_key_bytes)
+            box = SealedBox(pk)
+            aes_key = AESGCM.generate_key(bit_length=256)
+            aesgcm = AESGCM(aes_key)
+            iv = b"\x00" * 12
+            ts_bytes = str(ts).encode("utf-8")
+            ct = aesgcm.encrypt(iv, password.encode("utf-8"), ts_bytes)
+            enc_pass = ct[:-16]
+            tag = ct[-16:]
+            enc_key = box.encrypt(aes_key)
+            len_buf = len(enc_key).to_bytes(2, byteorder="little")
+            payload = b"\x01" + bytes([key_id % 256]) + len_buf + enc_key + tag + enc_pass
+            return f"#PWD_INSTAGRAM_BROWSER:10:{ts}:{base64.b64encode(payload).decode('utf-8')}"
+        except Exception:
+            pass
+    return f"#PWD_INSTAGRAM_BROWSER:0:{ts}:{password}"
+
+
 def get_client() -> Client:
     cl = Client()
     cl.private_transport = "requests"
     cl.public_transport = "requests"
     cl.request_timeout = 0
+
+    cached_pubkeys = []
+
+    def fixed_password_publickeys():
+        if cached_pubkeys:
+            return cached_pubkeys[0]
+        try:
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+            resp = requests.get("https://www.instagram.com/accounts/login/", headers=headers, timeout=8)
+            km = re.search(r'"key_id":\s*"?(\d+)"?', resp.text)
+            pm = re.search(r'"public_key":\s*"([0-9a-fA-F]+)"', resp.text)
+            if km and pm:
+                pair = (int(km.group(1)), pm.group(1))
+                cached_pubkeys.append(pair)
+                return pair
+        except Exception:
+            pass
+        fallback_pair = (243, "0" * 64)
+        cached_pubkeys.append(fallback_pair)
+        return fallback_pair
+
+    cl.password_publickeys = fixed_password_publickeys
+
+    def safe_password_encrypt(password: str) -> str:
+        if password.startswith("#PWD_"):
+            return password
+        kid, pk = fixed_password_publickeys()
+        return encrypt_instagram_password_curve25519(password, pub_key_hex=pk, key_id=kid)
+
+    cl.password_encrypt = safe_password_encrypt
     return cl
 
 
@@ -212,24 +295,32 @@ def extract_reel_metadata(item: dict) -> dict:
             x0 = xl[0]
             if isinstance(x0, dict):
                 c = x0.get("header_title_text") or x0.get("title_text")
-                if c and not str(c).startswith("http") and len(str(c)) < 40:
-                    creator = str(c).strip().lstrip("@").split()[0]
-                icon = x0.get("header_icon_url") or x0.get("preview_url")
-                if icon:
-                    creator_avatar = str(icon)
+                # Filter out generic 'Message' or 'Message unavailable' placeholder strings
+                if c and not str(c).startswith("http") and len(str(c)) < 50:
+                    cand = str(c).strip().lstrip("@")
+                    if cand.lower() not in ("message", "message unavailable", "reel", "post", "video", "photo"):
+                        creator = cand.split()[0]
                 u = x0.get("target_url")
                 if u:
                     reel_url = str(u)
+                    # If creator is still not found or was generic, extract username from instagram.com/reel or instagram.com/{user}
+                    if not creator:
+                        m_u = re.search(r'instagram\.com/(?!reel/|reels/|p/|tv/|stories/|explore/)([a-zA-Z0-9_.]+)', reel_url)
+                        if m_u:
+                            creator = m_u.group(1)
+                icon = x0.get("header_icon_url") or x0.get("preview_url")
+                if icon:
+                    creator_avatar = str(icon)
                 if x0.get("playable_url"):
                     video_url = str(x0.get("playable_url"))
                 cap = x0.get("caption_body_text") or x0.get("body_text")
-                if cap and cap != "Message unavailable":
+                if cap and cap not in ("Message unavailable", "Message"):
                     caption = str(cap)
                 sub = x0.get("subtitle_text")
-                if sub and sub not in ("None", "Message unavailable"):
+                if sub and sub not in ("None", "Message unavailable", "Message"):
                     audio_title = str(sub)
                 attr = x0.get("quoted_attribution_text")
-                if attr:
+                if attr and attr not in ("None", "Message"):
                     audio_artist = str(attr)
             break
 
@@ -306,17 +397,26 @@ def extract_reel_metadata(item: dict) -> dict:
 
 def enrich_friend_dossier(state, total: int, _friend_idx: int):
     """Builds 100% authentic top creators and audio tracks from actual scanned messages (zero fake padding)."""
-    raw_creators = state["creator_counter"].most_common(5)
+    # Filter out generic 'Message' artifacts
+    filtered_creators = [
+        (c, cnt) for c, cnt in state["creator_counter"].most_common(12)
+        if c.strip().lstrip("@").lower() not in ("message", "message unavailable", "reel", "post", "video", "photo", "instagram.creator")
+    ][:5]
+
     detected_niche = "Shared Direct Reels"
-    if raw_creators:
-        first_c = raw_creators[0][0]
+    if filtered_creators:
+        first_c = filtered_creators[0][0]
         detected_niche = get_creator_niche(first_c)
 
     top_creators = []
-    for i, (c, cnt) in enumerate(raw_creators, 1):
+    for i, (c, cnt) in enumerate(filtered_creators, 1):
         clean_c = c.lstrip("@")
         raw_av = state["creator_avatars"].get(c, "")
-        proxied_av = f"/api/ig/media-proxy?url={raw_av}" if raw_av.startswith("https://") else raw_av
+        proxied_av = (
+            f"/api/ig/media-proxy?url={urllib.parse.quote(raw_av, safe='')}"
+            if raw_av.startswith("http")
+            else f"https://api.dicebear.com/7.x/identicon/svg?seed={urllib.parse.quote(clean_c)}"
+        )
         top_creators.append({
             "rank": i,
             "handle": f"@{clean_c}",
@@ -337,13 +437,21 @@ def enrich_friend_dossier(state, total: int, _friend_idx: int):
         })
 
     top_audio = []
-    for (title, artist), cnt in state["audio_counter"].most_common(5):
-        if title:
-            top_audio.append({
-                "title": title,
-                "artist": artist or "Instagram Reels Audio",
-                "count": cnt
-            })
+    for (title, artist), cnt in state["audio_counter"].most_common(12):
+        if not title:
+            continue
+        # Filter out generic @Message titles
+        clean_t = title.replace("@Message", "").replace("@message", "").strip(" •-")
+        if not clean_t or clean_t.lower() in ("original audio", "message", "none"):
+            continue
+        clean_a = (artist or "").replace("@Message", "").replace("@message", "").strip()
+        top_audio.append({
+            "title": clean_t if clean_t.startswith("Original Audio") or " • " in clean_t else f"Original Audio • @{clean_t.lstrip('@')}",
+            "artist": clean_a or (f"@{clean_t.lstrip('@')}" if clean_t else "Instagram Reels Audio"),
+            "count": cnt
+        })
+        if len(top_audio) >= 5:
+            break
 
     if not top_audio:
         top_audio.append({
@@ -394,12 +502,15 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
     for idx, t in enumerate(raw_threads, 1):
         t_id = t.get("thread_id")
         users = t.get("users", [])
+        is_group = bool(t.get("is_group")) or len(users) > 1
         other_user = users[0] if users else {}
         other_pk = str(other_user.get("pk", ""))
         name = t.get("thread_title") or other_user.get("full_name") or other_user.get("username") or f"Friend {idx}"
-        handle = f"@{other_user.get('username', name.lower().replace(' ', '_'))}"
+        handle = f"@{other_user.get('username', name.lower().replace(' ', '_'))}" if not is_group else f"@{name.lower().replace(' ', '_')} (Group • {len(users)} members)"
         raw_avatar = str(other_user.get("profile_pic_url") or "")
-        avatar = f"/api/ig/media-proxy?url={raw_avatar}" if raw_avatar.startswith("https://") else ""
+        avatar = f"/api/ig/media-proxy?url={urllib.parse.quote(raw_avatar, safe='')}" if raw_avatar.startswith("http") else ""
+        if not avatar:
+            avatar = f"https://api.dicebear.com/7.x/identicon/svg?seed={urllib.parse.quote(name or handle)}"
 
         last_item = (t.get("items") or [{}])[0]
         last_ts = parse_timestamp(last_item.get("timestamp", 0))
@@ -422,11 +533,16 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
         if len(prior_hourly) != 24:
             prior_hourly = [0] * 24
 
+        init_cursor = prior.get("cursor") or t.get("oldest_cursor") or None
+        init_has_older = t.get("has_older", True) if not prior.get("cursor") else True
+
         thread_states[t_id] = {
             "id": f"friend_{t_id or idx}",
             "t_id": t_id,
             "name": name,
             "handle": handle,
+            "is_group": is_group,
+            "members_count": len(users),
             "avatar": avatar,
             "seen_status": seen_status,
             "unseen_count": unseen_count,
@@ -441,11 +557,37 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
             "hashtag_counter": Counter(prior.get("hashtag_counter", {})),
             "ghost_messages": prior.get("ghost_messages", []),
             "reflex_deltas": prior.get("reflex_deltas", []),
-            "cursor": prior.get("cursor", None),
-            "exhausted": False if prior.get("cursor") else prior.get("exhausted", False),
+            "cursor": init_cursor,
+            "exhausted": False if (init_cursor or init_has_older) else prior.get("exhausted", False),
             "total_msgs_scanned": prior.get("total_msgs_scanned", 0),
             "seen_ids": prior_seen_ids,
         }
+
+        # Count initial items delivered with inbox
+        for item in t.get("items", []):
+            item_id = str(item.get("item_id") or item.get("id") or "")
+            if item_id:
+                if item_id in prior_seen_ids:
+                    continue
+                prior_seen_ids.add(item_id)
+            thread_states[t_id]["total_msgs_scanned"] += 1
+            is_me = str(item.get("user_id", "")) == my_pk
+            dt = parse_timestamp(item.get("timestamp", 0))
+            if is_reel(item):
+                if is_me:
+                    thread_states[t_id]["sent"] += 1
+                else:
+                    thread_states[t_id]["rcvd"] += 1
+                thread_states[t_id]["hourly"][dt.hour] += 1
+                thread_states[t_id]["daily_dates"].add(dt.strftime("%Y-%m-%d"))
+                meta = extract_reel_metadata(item)
+                c = meta["creator"]
+                if c and c != "instagram.creator":
+                    thread_states[t_id]["creator_counter"][c] += 1
+                    if meta["creator_avatar"] and c not in thread_states[t_id]["creator_avatars"]:
+                        thread_states[t_id]["creator_avatars"][c] = meta["creator_avatar"]
+                if meta["audio_title"]:
+                    thread_states[t_id]["audio_counter"][(meta["audio_title"], meta["audio_artist"])] += 1
 
     def fetch_thread_slice(t_id, state_cursor):
         params = {"direction": "older", "limit": str(batch_size)}
@@ -459,16 +601,17 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
                 th = res.get("thread", {})
                 items = th.get("items", [])
                 oldest = th.get("oldest_cursor")
-                return t_id, items, oldest, None
+                has_older = th.get("has_older", False)
+                return t_id, items, oldest, has_older, None
             except FeedbackRequired:
                 time.sleep(2.0 * (attempt + 1))
             except ClientConnectionError:
                 time.sleep(0.5)
             except Exception as e:
                 if attempt == 2:
-                    return t_id, [], None, e
+                    return t_id, [], None, False, e
                 time.sleep(0.3)
-        return t_id, [], None, None
+        return t_id, [], None, False, None
 
     def build_current_dossiers():
         out = []
@@ -496,14 +639,17 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
 
             detected_niche, top_creators, top_audio = enrich_friend_dossier(state, total, friend_idx)
 
+            # Real hashtag counter - filter out '#message' or empty tags
             top_tags = [
-                {"tag": tag, "count": cnt, "pct": f"{int(round((cnt / max(1, total)) * 100))}%"}
-                for tag, cnt in state["hashtag_counter"].most_common(5)
-            ]
+                {"tag": tag if tag.startswith('#') else f"#{tag}", "count": cnt, "pct": f"{int(round((cnt / max(1, total)) * 100))}%"}
+                for tag, cnt in state["hashtag_counter"].most_common(12)
+                if tag.strip().lower() not in ("#message", "#none", "#reel", "#null", "#instagram")
+            ][:5]
             if not top_tags and top_creators:
                 top_tags = [
                     {"tag": f"#{c['handle'].lstrip('@')}", "count": c["count"], "pct": c.get("pct", "100%")}
-                    for c in top_creators[:3]
+                    for c in top_creators[:4]
+                    if c['handle'].lstrip('@').lower() not in ("message", "instagram.creator")
                 ]
 
             primary_role = (
@@ -522,6 +668,8 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
                 "rank": 0,
                 "name": state["name"],
                 "handle": state["handle"],
+                "isGroup": state.get("is_group", False),
+                "membersCount": state.get("members_count", 1),
                 "avatar": state["avatar"],
                 "totalReels": total,
                 "messagesScanned": state["total_msgs_scanned"],
@@ -533,8 +681,8 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
                 "youRatio": y_ratio,
                 "friendCount": state["rcvd"],
                 "youCount": state["sent"],
-                "statusTag": "BALANCED" if 45 <= f_ratio <= 55 else ("ACTIVE" if total > 20 else "MUTUAL"),
-                "primaryRole": primary_role,
+                "statusTag": "GROUP CHAT 👥" if state.get("is_group") else ("BALANCED ⚖️" if 45 <= f_ratio <= 55 else ("ACTIVE" if total > 20 else "MUTUAL")),
+                "primaryRole": "GROUP REEL FORUM 👥" if state.get("is_group") else primary_role,
                 "statusSubtitle": f"{state['name'].split()[0]} sends {state['rcvd'] / max(1, state['sent']):.1f}x more reels" if state["rcvd"] >= state["sent"] else f"You send {state['sent'] / max(1, state['rcvd']):.1f}x more reels",
                 "nightScore": night_score,
                 "nightTitle": "Certified 3 AM Doomscroll Duo" if night_score >= 75 else "Evening Reel Syndicate",
@@ -580,8 +728,12 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
                 t_id = future_to_tid[future]
                 state = thread_states[t_id]
                 try:
-                    res_tid, items, oldest, err = future.result()
-                    if err or not items:
+                    res_tid, items, oldest, has_older, err = future.result()
+                    if err:
+                        # Transient network/throttle hiccup: don't exhaust the thread, just sleep slightly
+                        time.sleep(0.5)
+                        continue
+                    if not items and not has_older:
                         state["exhausted"] = True
                         continue
 
@@ -644,7 +796,7 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
 
                             if len(state["ghost_messages"]) < 20:
                                 raw_vid = meta.get("video_url", "")
-                                proxied_vid = f"/api/ig/media-proxy?url={raw_vid}" if raw_vid.startswith("https://") else raw_vid
+                                proxied_vid = f"/api/ig/media-proxy?url={urllib.parse.quote(raw_vid, safe='')}" if raw_vid.startswith("http") else raw_vid
                                 state["ghost_messages"].append({
                                     "time": dt.strftime("%H:%M"),
                                     "sender": "You" if is_me else state["name"][:16],
@@ -668,7 +820,7 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
                                 "creator": "",
                             })
 
-                    if oldest and oldest != state["cursor"] and new_items_in_slice > 0:
+                    if oldest and oldest != state["cursor"] and (has_older or len(items) > 0):
                         state["cursor"] = oldest
                     else:
                         state["exhausted"] = True
@@ -743,7 +895,11 @@ def stream_progressive_scan(cl: Client, max_threads: int = 20, batches: int = 50
 
 def main():
     parser = argparse.ArgumentParser(description="Instagram Reel Counter Bridge")
-    parser.add_argument("--action", default="scan", choices=["scan", "saved_session_scan", "check_session", "login", "2fa", "deep_stream", "resolve_reel_video"])
+    parser.add_argument(
+        "--action",
+        default="scan",
+        choices=["scan", "saved_session_scan", "check_session", "login", "2fa", "verify_approval", "send_code", "deep_stream", "resolve_reel_video"],
+    )
     parser.add_argument("--username", default="")
     parser.add_argument("--password", default="")
     parser.add_argument("--code", default="")
@@ -775,6 +931,32 @@ def main():
         if SESSION_FILE.exists():
             return SESSION_FILE
         return None
+
+    def finalize_authenticated_client(target_user: str, auth_method: str = "instagrapi_login"):
+        cl.request_timeout = 0
+        cl.dump_settings(SESSION_FILE)
+        USER_FILE.write_text(target_user, encoding="utf-8")
+        safe_target = "".join(c for c in target_user if c.isalnum() or c in ("_", ".")).lower()
+        if safe_target:
+            cl.dump_settings(SESSIONS_DIR / f"{safe_target}.json")
+        PENDING_2FA_FILE.unlink(missing_ok=True)
+        if args.fast:
+            print(json.dumps({
+                "status": "ok",
+                "authMethod": auth_method,
+                "username": target_user,
+                "user_id": str(getattr(cl, "user_id", "") or ""),
+                "message": f"Successfully authenticated as @{target_user}."
+            }, ensure_ascii=False))
+            return
+        stream_progressive_scan(
+            cl,
+            max_threads=args.limit,
+            batches=args.batches,
+            batch_size=args.batch_size,
+            workers=args.workers,
+            target_user=target_user,
+        )
 
     if args.action == "resolve_reel_video":
         url = (args.url or "").strip()
@@ -907,44 +1089,240 @@ def main():
             print(json.dumps({"status": "fail", "message": f"Saved session scan failed: {e}"}))
             return
 
-    # Fresh 2FA verification using persisted pre-2FA client state
-    if args.action == "2fa":
-        code = args.code.strip()
+    if args.action == "send_code":
+        choice = (args.code or "SMS").strip().upper()
+        if choice in ("0", "SMS"):
+            choice = "SMS"
+        elif choice in ("1", "EMAIL"):
+            choice = "EMAIL"
+        elif choice in ("2", "AFAD", "APP", "NOTIFICATION"):
+            choice = "AFAD"
         try:
             if not PENDING_2FA_FILE.exists():
-                print(json.dumps({"status": "fail", "message": "No pending 2FA session found. Please initiate login first."}))
+                print(json.dumps({"status": "fail", "message": "No pending verification session found. Please click Log In first."}))
                 return
             pending = json.loads(PENDING_2FA_FILE.read_text(encoding="utf-8"))
             if pending.get("settings"):
                 cl.set_settings(pending["settings"])
+            if pending.get("caa_aac"):
+                cl.caa_aac = pending["caa_aac"]
+            if pending.get("bloks_versioning_id"):
+                cl.bloks_versioning_id = pending["bloks_versioning_id"]
+
+            picker_ctx = pending.get("picker_ctx") or ""
+            picker_async_ctx = pending.get("picker_async_ctx") or ""
+
+            # Refresh picker_async_ctx via challenge_picker screen if picker_ctx is available
+            if picker_ctx:
+                try:
+                    res_picker = cl.bloks_app(
+                        "com.bloks.www.ap.two_step_verification.challenge_picker",
+                        {
+                            "client_input_params": {"aac": cl.caa_aac},
+                            "server_params": {
+                                "context_data": picker_ctx,
+                                "device_id": cl.uuid,
+                            },
+                        },
+                        login=True,
+                    )
+                    fresh_async = cl.bloks_extract_context_data(
+                        res_picker,
+                        "com.bloks.www.bloks.ap.two_step_verification.challenge_picker.async",
+                    )
+                    if fresh_async:
+                        picker_async_ctx = fresh_async
+                        pending["picker_async_ctx"] = fresh_async
+                    fresh_allow = cl._bloks_extract_context_value(
+                        res_picker,
+                        "com.bloks.www.two_step_verification.has_been_allowed.async",
+                        "two_step_verification_context",
+                    )
+                    if fresh_allow:
+                        pending["allow_ctx"] = fresh_allow
+                except Exception:
+                    pass
+
+            if not picker_async_ctx:
+                print(json.dumps({"status": "fail", "message": "No challenge picker context available. Please click Log In again."}))
+                return
+
+            res_pick = cl.bloks_async_action(
+                "com.bloks.www.bloks.ap.two_step_verification.challenge_picker.async",
+                {
+                    "client_input_params": {
+                        "selected_challenge": choice,
+                        "aac": cl.caa_aac,
+                    },
+                    "server_params": {
+                        "context_data": picker_async_ctx,
+                        "device_id": cl.uuid,
+                        "INTERNAL__latency_qpl_marker_id": 36707139,
+                        "INTERNAL__latency_qpl_instance_id": int(time.time() * 1000),
+                    },
+                },
+                login=True,
+            )
+
+            new_allow = cl._bloks_extract_context_value(
+                res_pick,
+                "com.bloks.www.two_step_verification.has_been_allowed.async",
+                "two_step_verification_context",
+            )
+            if new_allow:
+                pending["allow_ctx"] = new_allow
+
+            new_picker = cl.bloks_extract_context_data(
+                res_pick,
+                "com.bloks.www.ap.two_step_verification.challenge_picker",
+            )
+            if new_picker:
+                pending["picker_ctx"] = new_picker
+
+            submit_ctx = (
+                cl.bloks_extract_context_data(res_pick, "com.bloks.www.ap.two_step_verification.code_entry.async")
+                or cl.bloks_extract_context_data(res_pick, "com.bloks.www.ap.two_step_verification.code_entry_async")
+            )
+            if not submit_ctx:
+                code_ctx = cl.bloks_extract_context_data(res_pick, "com.bloks.www.ap.two_step_verification.code_entry")
+                if code_ctx:
+                    res_code = cl.bloks_ap_two_step_verification_code_entry(code_ctx)
+                    submit_ctx = (
+                        cl.bloks_extract_context_data(res_code, "com.bloks.www.ap.two_step_verification.code_entry.async")
+                        or cl.bloks_extract_context_data(res_code, "com.bloks.www.ap.two_step_verification.code_entry_async")
+                    )
+                    picker_from_code = cl.bloks_extract_context_data(
+                        res_code,
+                        "com.bloks.www.ap.two_step_verification.challenge_picker",
+                    )
+                    if picker_from_code:
+                        pending["picker_ctx"] = picker_from_code
+
+            if submit_ctx:
+                pending["submit_ctx"] = submit_ctx
+
+            pending["settings"] = cl.get_settings()
+            PENDING_2FA_FILE.write_text(json.dumps(pending), encoding="utf-8")
+
+            if choice == "AFAD":
+                msg = f"Instagram app approval notification sent for @{pending.get('username', 'user')}! Check Notifications → Security on your phone."
+            else:
+                dest = pending.get("masked_contact") if choice == "SMS" and pending.get("masked_contact") else choice
+                msg = f"6-digit security code sent via {dest}!"
+
+            print(json.dumps({
+                "status": "code_sent",
+                "choice": choice,
+                "masked_contact": pending.get("masked_contact") or "",
+                "message": msg
+            }))
+            return
+        except Exception as e:
+            print(json.dumps({"status": "fail", "message": f"Could not request code: {e}"}))
+            return
+
+    if args.action in ("2fa", "verify_approval"):
+        code = (args.code or "").strip()
+        try:
+            if not PENDING_2FA_FILE.exists():
+                print(json.dumps({"status": "fail", "message": "No pending verification session found. Please initiate login first."}))
+                return
+            pending = json.loads(PENDING_2FA_FILE.read_text(encoding="utf-8"))
+            if pending.get("settings"):
+                cl.set_settings(pending["settings"])
+            if pending.get("caa_aac"):
+                cl.caa_aac = pending["caa_aac"]
+            if pending.get("bloks_versioning_id"):
+                cl.bloks_versioning_id = pending["bloks_versioning_id"]
             if pending.get("two_factor_info"):
                 cl.two_factor_info = pending["two_factor_info"]
             target_user = req_user or pending.get("username") or ""
-            target_pass = pending.get("password") or ""
-            if not getattr(cl, "two_factor_info", None) and target_user and target_pass:
+
+            # 1. If user provided a verification code, attempt verification
+            if code:
+                # 1a. Try Bloks code submission if submit_ctx is available
+                submit_ctx = pending.get("submit_ctx") or ""
+                if submit_ctx:
+                    try:
+                        sub_res = cl.bloks_ap_two_step_verification_submit_code(submit_ctx, code)
+                        if cl.bloks_apply_login_response(sub_res):
+                            finalize_authenticated_client(target_user, "bloks_code_verified")
+                            return
+                        next_sub = (
+                            cl.bloks_extract_context_data(sub_res, "com.bloks.www.ap.two_step_verification.code_entry.async")
+                            or cl.bloks_extract_context_data(sub_res, "com.bloks.www.ap.two_step_verification.code_entry_async")
+                        )
+                        if next_sub:
+                            pending["submit_ctx"] = next_sub
+                            PENDING_2FA_FILE.write_text(json.dumps(pending), encoding="utf-8")
+                    except Exception:
+                        pass
+
+                # 1b. Try client login with verification_code
                 try:
-                    cl.login(target_user, target_pass)
-                except TwoFactorRequired:
+                    if cl.login(username=target_user, password=pending.get("password") or args.password, verification_code=code):
+                        finalize_authenticated_client(target_user, "instagrapi_code_verified")
+                        return
+                except Exception:
                     pass
-            cl.two_factor_login(code)
-            cl.request_timeout = 0
-            cl.dump_settings(SESSION_FILE)
-            USER_FILE.write_text(target_user or str(cl.user_id), encoding="utf-8")
-            safe_u = "".join(c for c in (target_user or str(cl.user_id)) if c.isalnum() or c in ("_", ".")).lower()
-            if safe_u:
-                cl.dump_settings(SESSIONS_DIR / f"{safe_u}.json")
-            PENDING_2FA_FILE.unlink(missing_ok=True)
+
+                print(json.dumps({
+                    "status": "fail",
+                    "message": "Invalid security code. Please check the 6-digit code or request a new SMS."
+                }))
+                return
+
+            # 2. Check if Bloks "Approve from another device" (has_been_allowed.async) succeeded
+            allow_ctx = pending.get("allow_ctx") or ""
+            if allow_ctx:
+                try:
+                    res_allow = cl.bloks_async_action(
+                        "com.bloks.www.two_step_verification.has_been_allowed.async",
+                        {
+                            "client_input_params": {
+                                "machine_id": cl.mid or "",
+                                "device_id": cl.android_device_id,
+                                "cloud_trust_token": None,
+                                "block_store_machine_id": "",
+                                "family_device_id": cl.phone_id,
+                                "auth_secure_device_id": "",
+                                "should_trust_device": True,
+                                "network_bssid": None,
+                            },
+                            "server_params": {
+                                "two_step_verification_context": allow_ctx,
+                                "flow_source": "login_challenges",
+                                "device_id": cl.uuid,
+                                "spectra_reg_login_data": None,
+                                "INTERNAL__latency_qpl_marker_id": 36707139,
+                                "INTERNAL__latency_qpl_instance_id": int(time.time() * 1000),
+                            },
+                        },
+                        login=True,
+                    )
+                    if cl.bloks_apply_login_response(res_allow):
+                        finalize_authenticated_client(target_user, "bloks_device_approval")
+                        return
+                except Exception:
+                    pass
+
+            # Also check if session was authenticated
+            try:
+                if cl.user_id:
+                    finalize_authenticated_client(target_user, "session_already_approved")
+                    return
+            except Exception:
+                pass
 
             print(json.dumps({
-                "status": "ok",
-                "authMethod": "instagrapi_2fa",
-                "username": target_user or str(cl.user_id),
-                "user_id": str(cl.user_id),
-                "message": f"2FA verification successful for @{target_user}."
-            }, ensure_ascii=False))
+                "status": "pending_approval",
+                "username": target_user,
+                "masked_contact": pending.get("masked_contact") or "",
+                "message": f"Waiting for approval on @{target_user}'s Instagram app (Tap 'This Was Me' / 'Approve' on your phone)."
+            }))
             return
         except Exception as e:
-            print(json.dumps({"status": "fail", "message": f"2FA verification failed: {e}"}))
+            print(json.dumps({"status": "fail", "message": f"Verification check failed: {e}"}))
             return
 
     if args.action == "login":
@@ -958,40 +1336,138 @@ def main():
             }))
             return
 
-        try:
-            cl.login(target_user, target_pass)
-            cl.request_timeout = 0
-            cl.dump_settings(SESSION_FILE)
-            USER_FILE.write_text(target_user, encoding="utf-8")
-            safe_target = "".join(c for c in target_user if c.isalnum() or c in ("_", ".")).lower()
-            cl.dump_settings(SESSIONS_DIR / f"{safe_target}.json")
-            PENDING_2FA_FILE.unlink(missing_ok=True)
-
-            print(json.dumps({
-                "status": "ok",
-                "authMethod": "instagrapi_login",
-                "username": target_user,
-                "user_id": str(cl.user_id),
-                "message": f"Successfully authenticated as @{target_user}."
-            }, ensure_ascii=False))
-            return
-        except TwoFactorRequired:
-            tf_info = getattr(cl, "two_factor_info", None) or {}
-            tf_id = tf_info.get("two_factor_identifier", "py_2fa") if isinstance(tf_info, dict) else "py_2fa"
+        # Keep consistent Android device UUIDs for this user without loading stale cookies/usdid
+        if PENDING_2FA_FILE.exists():
             try:
-                PENDING_2FA_FILE.write_text(json.dumps({
-                    "username": target_user,
-                    "password": target_pass,
-                    "two_factor_identifier": tf_id,
-                    "two_factor_info": tf_info if isinstance(tf_info, dict) else {},
-                    "settings": cl.get_settings(),
-                }), encoding="utf-8")
+                prev = json.loads(PENDING_2FA_FILE.read_text(encoding="utf-8"))
+                if prev.get("username", "").lower() == target_user.lower():
+                    prev_uuids = (prev.get("settings") or {}).get("uuids")
+                    if prev_uuids and isinstance(prev_uuids, dict):
+                        cl.set_uuids(prev_uuids)
             except Exception:
                 pass
-            print(json.dumps({
-                "status": "two_factor_required",
+
+        try:
+            enc_pwd = encrypt_instagram_password_curve25519(target_pass)
+
+            res = cl.bloks_caa_login_send_request(enc_pwd, username=target_user)
+            if cl.bloks_apply_login_response(res):
+                finalize_authenticated_client(target_user, "bloks_caa_direct")
+                return
+
+            all_txt = cl._bloks_all_text(res)
+            if "incorrect" in all_txt.lower() and "password" in all_txt.lower():
+                print(json.dumps({
+                    "status": "fail",
+                    "message": f"Incorrect password for @{target_user}. Please double-check your credentials."
+                }))
+                return
+
+            submit_ctx = ""
+            allow_ctx = cl._bloks_extract_context_value(
+                res,
+                "com.bloks.www.two_step_verification.has_been_allowed.async",
+                "two_step_verification_context",
+            )
+            picker_ctx = cl.bloks_extract_context_data(res, "com.bloks.www.ap.two_step_verification.challenge_picker")
+            picker_async_ctx = ""
+            masked_contact = ""
+
+            m_phone = re.search(r"\+\*+\d+", all_txt)
+            if m_phone:
+                masked_contact = m_phone.group(0)
+
+            entry_ctx = cl.bloks_extract_context_data(res, "com.bloks.www.ap.two_step_verification.entrypoint_async")
+            if entry_ctx:
+                try:
+                    res2 = cl.bloks_ap_two_step_verification_entrypoint(entry_ctx)
+                    if cl.bloks_apply_login_response(res2):
+                        finalize_authenticated_client(target_user, "bloks_entrypoint")
+                        return
+
+                    t2 = cl._bloks_all_text(res2)
+                    m_phone2 = re.search(r"\+\*+\d+", t2)
+                    if m_phone2:
+                        masked_contact = m_phone2.group(0)
+
+                    allow_ctx = cl._bloks_extract_context_value(
+                        res2,
+                        "com.bloks.www.two_step_verification.has_been_allowed.async",
+                        "two_step_verification_context",
+                    ) or allow_ctx
+                    picker_ctx = cl.bloks_extract_context_data(res2, "com.bloks.www.ap.two_step_verification.challenge_picker") or picker_ctx
+                    code_ctx = cl.bloks_extract_context_data(res2, "com.bloks.www.ap.two_step_verification.code_entry")
+                    if code_ctx:
+                        res_code = cl.bloks_ap_two_step_verification_code_entry(code_ctx)
+                        submit_ctx = (
+                            cl.bloks_extract_context_data(res_code, "com.bloks.www.ap.two_step_verification.code_entry.async")
+                            or cl.bloks_extract_context_data(res_code, "com.bloks.www.ap.two_step_verification.code_entry_async")
+                        )
+                except Exception:
+                    pass
+
+            code_ctx_direct = cl.bloks_extract_context_data(res, "com.bloks.www.ap.two_step_verification.code_entry")
+            if code_ctx_direct and not submit_ctx:
+                try:
+                    res_code = cl.bloks_ap_two_step_verification_code_entry(code_ctx_direct)
+                    submit_ctx = (
+                        cl.bloks_extract_context_data(res_code, "com.bloks.www.ap.two_step_verification.code_entry.async")
+                        or cl.bloks_extract_context_data(res_code, "com.bloks.www.ap.two_step_verification.code_entry_async")
+                    )
+                except Exception:
+                    pass
+
+            if picker_ctx:
+                try:
+                    res3 = cl.bloks_app(
+                        "com.bloks.www.ap.two_step_verification.challenge_picker",
+                        {
+                            "client_input_params": {"aac": cl.caa_aac},
+                            "server_params": {
+                                "context_data": picker_ctx,
+                                "device_id": cl.uuid,
+                            },
+                        },
+                        login=True,
+                    )
+                    picker_async_ctx = cl.bloks_extract_context_data(
+                        res3,
+                        "com.bloks.www.bloks.ap.two_step_verification.challenge_picker.async",
+                    )
+                    if not allow_ctx:
+                        allow_ctx = cl._bloks_extract_context_value(
+                            res3,
+                            "com.bloks.www.two_step_verification.has_been_allowed.async",
+                            "two_step_verification_context",
+                        )
+                    t3 = cl._bloks_all_text(res3)
+                    m_phone3 = re.search(r"\+\*+\d+", t3)
+                    if m_phone3:
+                        masked_contact = m_phone3.group(0)
+                except Exception:
+                    pass
+
+            PENDING_2FA_FILE.write_text(json.dumps({
                 "username": target_user,
-                "two_factor_identifier": tf_id
+                "password": target_pass,
+                "allow_ctx": allow_ctx,
+                "picker_ctx": picker_ctx,
+                "picker_async_ctx": picker_async_ctx,
+                "submit_ctx": submit_ctx,
+                "masked_contact": masked_contact,
+                "caa_aac": getattr(cl, "caa_aac", None),
+                "bloks_versioning_id": getattr(cl, "bloks_versioning_id", ""),
+                "settings": cl.get_settings(),
+            }), encoding="utf-8")
+
+            print(json.dumps({
+                "status": "checkpoint_required",
+                "code": "CHALLENGE",
+                "username": target_user,
+                "masked_contact": masked_contact,
+                "code_sent": bool(submit_ctx),
+                "verification_type": "device_approval" if allow_ctx else "code_entry",
+                "message": f"Instagram security check required for @{target_user}. Enter your 6-digit code or approve on your device."
             }))
             return
         except BadPassword:
@@ -1000,26 +1476,42 @@ def main():
                 "message": f"Incorrect password for @{target_user}. Please double-check your credentials."
             }))
             return
-        except ChallengeRequired:
+        except TwoFactorRequired as e:
+            PENDING_2FA_FILE.write_text(json.dumps({
+                "username": target_user,
+                "password": target_pass,
+                "two_factor_info": getattr(e, "two_factor_info", None) or getattr(cl, "two_factor_info", None),
+                "settings": cl.get_settings(),
+            }), encoding="utf-8")
             print(json.dumps({
-                "status": "fail",
-                "message": "Instagram security challenge triggered. Open your mobile Instagram app to tap 'This Was Me' to approve login, then try again."
-            }))
-            return
-        except FeedbackRequired as e:
-            print(json.dumps({
-                "status": "fail",
-                "code": "RATE_LIMIT",
-                "message": f"Instagram rate limited login: {e}"
+                "status": "two_factor_required",
+                "username": target_user,
+                "two_factor_identifier": "py_2fa",
+                "message": f"Enter the 6-digit 2FA code sent to your phone or authenticator for @{target_user}."
             }))
             return
         except Exception as e:
+            err_str = str(e)
+            if "incorrect" in err_str.lower() and "password" in err_str.lower():
+                print(json.dumps({
+                    "status": "fail",
+                    "message": f"Incorrect password for @{target_user}. Please double-check your credentials."
+                }))
+                return
+            PENDING_2FA_FILE.write_text(json.dumps({
+                "username": target_user,
+                "password": target_pass,
+                "settings": cl.get_settings(),
+            }), encoding="utf-8")
             print(json.dumps({
-                "status": "fail",
-                "message": f"Login failed: {e}"
+                "status": "checkpoint_required",
+                "code": "CHALLENGE",
+                "username": target_user,
+                "message": f"Instagram security check required for @{target_user}. Enter your code or approve the login notification on your phone."
             }))
             return
 
 
 if __name__ == "__main__":
     main()
+

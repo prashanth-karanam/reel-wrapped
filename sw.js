@@ -1,4 +1,4 @@
-const CACHE_NAME = 'reel-wrapped-v4-live';
+const CACHE_NAME = 'reel-wrapped-v6-live';
 const PRECACHE_ASSETS = [
   './manifest.json',
   './icon.svg',
