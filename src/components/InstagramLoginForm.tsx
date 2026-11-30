@@ -356,7 +356,19 @@ export function InstagramLoginForm({
                   <span>Enter code from your Authenticator App</span>
                 </div>
                 <p className="text-[11px] text-amber-800 leading-relaxed">
-                  Your Instagram account has an Authenticator App (Google Authenticator, Duo, Apple Keychain) active. Meta policy disables SMS text messages when an Authenticator app is configured.
+                  Your Instagram account uses an Authenticator App (Google Authenticator, Duo, Apple Keychain). Meta does not send an SMS when an Authenticator App is set up &mdash; open your authenticator app to get the current 6-digit code.
+                </p>
+              </div>
+            )}
+
+            {step.whatsappOn && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs space-y-1">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span>Check your WhatsApp</span>
+                </div>
+                <p className="text-[11px] text-emerald-800 leading-relaxed">
+                  Meta often routes 2FA security codes to your WhatsApp chats from the official &ldquo;Instagram&rdquo; account instead of standard SMS.
                 </p>
               </div>
             )}
@@ -403,6 +415,27 @@ export function InstagramLoginForm({
               placeholder={step.totpOn ? 'Enter 6-digit Authenticator code (e.g. 123456)' : '123456'}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:border-rose-500"
             />
+          </div>
+
+          <div className="p-2.5 rounded-xl bg-slate-100/80 border border-slate-200/80 text-xs text-slate-700 space-y-1.5">
+            <div className="font-semibold text-slate-800">Didn&apos;t receive any code?</div>
+            <ul className="text-[11px] text-slate-600 list-disc list-inside space-y-1 leading-relaxed">
+              <li><strong>Authenticator App:</strong> If you use Google Authenticator or Apple Keychain, open that app to view the 6-digit code. Meta does not send an SMS when Authenticator 2FA is active.</li>
+              <li><strong>Instagram Mobile App:</strong> Open Instagram on your phone &mdash; you may see a popup asking &ldquo;Was this you?&rdquo; Tap <em>&ldquo;This Was Me&rdquo;</em>.</li>
+              <li><strong>WhatsApp:</strong> Check your WhatsApp messages from &ldquo;Instagram&rdquo;.</li>
+            </ul>
+            {onUseCookieFallback && (
+              <div className="pt-1.5 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={onUseCookieFallback}
+                  className="font-semibold text-rose-600 hover:text-rose-700 underline cursor-pointer inline-flex items-center gap-1"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>Bypass 2FA: Connect with sessionid cookie in 10s</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -483,6 +516,27 @@ export function InstagramLoginForm({
               placeholder="Enter 6-digit security code"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm tracking-widest text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:border-rose-500"
             />
+          </div>
+
+          <div className="p-2.5 rounded-xl bg-slate-100/80 border border-slate-200/80 text-xs text-slate-700 space-y-1.5">
+            <div className="font-semibold text-slate-800">Didn&apos;t receive any code via SMS or Email?</div>
+            <ul className="text-[11px] text-slate-600 list-disc list-inside space-y-1 leading-relaxed">
+              <li><strong>Open Instagram App:</strong> Open Instagram on your phone &mdash; you will likely see a prompt asking &ldquo;Did you just log in?&rdquo; Tap <em>&ldquo;This Was Me&rdquo;</em>.</li>
+              <li><strong>Check Spam / Junk Folder:</strong> If Email was selected, check your email spam/junk folder for Instagram security emails.</li>
+              <li><strong>Meta Anti-Bot Block:</strong> Meta frequently blocks SMS delivery to desktop web scripts. Use the sessionid cookie below to bypass this.</li>
+            </ul>
+            {onUseCookieFallback && (
+              <div className="pt-1.5 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={onUseCookieFallback}
+                  className="font-semibold text-rose-600 hover:text-rose-700 underline cursor-pointer inline-flex items-center gap-1"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>Bypass Checkpoint: Connect with sessionid cookie in 10s</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

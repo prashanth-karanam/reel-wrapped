@@ -184,12 +184,25 @@ export function WelcomeView({
                   <KeyRound className="w-4 h-4 text-slate-500" />
                   <label htmlFor="sessionid-input">Connect via sessionid cookie</label>
                 </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-1.5">
+                  <div className="font-semibold text-slate-800">How to get your sessionid in 10 seconds:</div>
+                  <ol className="list-decimal list-inside text-[11px] space-y-1 leading-relaxed text-slate-600">
+                    <li>Open <strong>instagram.com</strong> in your browser where you are already signed in.</li>
+                    <li>Press <kbd className="font-mono bg-white px-1.5 py-0.5 border border-slate-300 rounded text-[10px]">F12</kbd> &rarr; open <strong>Application</strong> (or <strong>Storage</strong>) &rarr; <strong>Cookies</strong> &rarr; <code className="font-mono text-[10px]">instagram.com</code>.</li>
+                    <li>Double-click the <strong>sessionid</strong> cookie value, copy it, and paste it below.</li>
+                  </ol>
+                  <p className="text-[11px] text-emerald-700 font-medium pt-0.5">
+                    ✓ Bypasses passwords, SMS, 2FA, and checkpoint blocks completely.
+                  </p>
+                </div>
+
                 <input
                   id="sessionid-input"
                   type="password"
                   value={sessionCookie}
                   onChange={(e) => setSessionCookie(e.target.value)}
-                  placeholder="Paste sessionid cookie value..."
+                  placeholder="Paste sessionid cookie value (e.g. 123456789%3A...)"
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:border-rose-500"
                 />
                 <p className="text-xs text-slate-500 leading-relaxed">

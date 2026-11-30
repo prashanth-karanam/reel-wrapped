@@ -939,6 +939,14 @@ app.post("/api/ig/login", async (req, res) => {
       );
       const obfuscatedPhone = String(info.obfuscated_phone_number || "");
       const smsNotAllowedReason = String(info.sms_not_allowed_reason || "");
+      console.log(`[Instagram Login] 2FA required for @${username}:`, {
+        totpOn,
+        smsOn,
+        whatsappOn,
+        trustedNotificationOn,
+        obfuscatedPhone,
+        smsNotAllowedReason
+      });
       let preferredMethod = "1";
       if (totpOn) preferredMethod = "3";
       else if (whatsappOn && !smsOn) preferredMethod = "6";
@@ -1121,6 +1129,7 @@ app.post("/api/ig/login/2fa/resend-sms", async (req, res) => {
         } catch {
           lastJson = null;
         }
+        console.log(`[Instagram 2FA SMS] Endpoint ${url} returned HTTP ${smsRes.status}:`, lastJson);
         if (smsRes.status === 200 && lastJson?.status !== "fail") {
           success = true;
           if (lastJson?.two_factor_info?.two_factor_identifier) {
@@ -1130,7 +1139,8 @@ app.post("/api/ig/login/2fa/resend-sms", async (req, res) => {
           phone = String(lastJson?.two_factor_info?.obfuscated_phone_number || "");
           break;
         }
-      } catch {
+      } catch (err) {
+        console.warn(`[Instagram 2FA SMS] Endpoint ${url} failed:`, err?.message);
       }
     }
     if (!success) {
