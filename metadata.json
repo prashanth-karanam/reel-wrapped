@@ -1,0 +1,6 @@
+{
+  "name": "Reel Wrapped",
+  "description": "Local-first Instagram DM Reel analytics, multi-file & ZIP export parser, friend dossiers, Ghost Radar viewer, AI friendship roasts, and 1080x1920 Story card exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

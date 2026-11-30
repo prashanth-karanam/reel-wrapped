@@ -1,0 +1,290 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import nacl from 'tweetnacl';
+import sealedbox from 'tweetnacl-sealedbox-js';
+import { strToU8, zipSync } from 'fflate';
+import { decodeIgMojibake, extractReelShortcode, getInitials } from './mojibake';
+import {
+  aggregateGlobalStats,
+  computeNightScore,
+  computeRatio,
+  computeResponseReflex,
+  computeStreakStats,
+  formatNum,
+} from './telemetry';
+import { parseInstagramExportFiles } from './instagramParser';
+import { extractInstagramJsonFromZip } from './zipParser';
+import { buildGeminiPrompt, generateLocalAiRoast } from './aiRoast';
+import { filterAndSortFriends } from './filter';
+import { DEMO_FRIENDS } from './demoData';
+import {
+  encryptInstagramPassword,
+  formatCookieHeader,
+  mergeCookieJar,
+  parseInstagramLoginMeta,
+  sanitizeInstagramChallengePath,
+  toInstagramChallengeApiPath,
+} from './igCrypto';
+
+test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
+  assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
+  assert.equal(decodeIgMojibake('Maya \u00f0\u009f\u0094\u00a5'), 'Maya 🔥');
+  assert.equal(decodeIgMojibake('Already clean 💀'), 'Already clean 💀');
+  assert.equal(decodeIgMojibake('ASCII text'), 'ASCII text');
+});
+
+test('extractReelShortcode and getInitials handle edge cases', () => {
+  assert.equal(extractReelShortcode('https://www.instagram.com/reel/C9xMaya01/?igsh=123'), 'C9xMaya01');
+  assert.equal(extractReelShortcode('https://instagram.com/p/AbC_12-3/'), 'AbC_12-3');
+  assert.equal(extractReelShortcode('hello world'), '');
+  assert.equal(getInitials('Maya Lin'), 'ML');
+  assert.equal(getInitials('@priya.codes'), 'PC');
+});
+
+test('formatNum formats integers consistently with en-US commas and handles edge cases', () => {
+  assert.equal(formatNum(19060), '19,060');
+  assert.equal(formatNum(2840), '2,840');
+  assert.equal(formatNum(0), '0');
+  assert.equal(formatNum(null), '0');
+  assert.equal(formatNum(undefined), '0');
+  assert.equal(formatNum(NaN), '0');
+});
+
+test('computeStreakStats returns 0 for empty input and computes active/peak streaks accurately', () => {
+  const empty = computeStreakStats([], 1700000000000);
+  assert.equal(empty.displayStreak, 0);
+  assert.equal(empty.bestStreak, 0);
+
+  const day = 19700;
+  const nowMs = day * 86400000;
+  const streaks = computeStreakStats([day - 10, day - 9, day - 8, day - 7, day - 1, day], nowMs);
+  assert.equal(streaks.bestStreak, 4);
+  assert.equal(streaks.activeStreak, 2);
+  assert.equal(streaks.displayStreak, 2);
+});
+
+test('computeRatio always sums to 100 and handles zero totals safely', () => {
+  assert.deepEqual(computeRatio(0, 0), { friendRatio: 50, youRatio: 50 });
+  const r = computeRatio(2, 3);
+  assert.equal(r.friendRatio, 67);
+  assert.equal(r.youRatio, 33);
+  assert.equal(r.friendRatio + r.youRatio, 100);
+});
+
+test('computeResponseReflex returns null without alternating turns and computes median cleanly', () => {
+  assert.equal(computeResponseReflex([{ isMe: true, timestampMs: 100000 }]), null);
+  const res = computeResponseReflex([
+    { isMe: false, timestampMs: 1000000 },
+    { isMe: true, timestampMs: 1030000 }, // 30s
+    { isMe: false, timestampMs: 1090000 }, // 60s
+    { isMe: true, timestampMs: 1180000 }, // 90s
+  ]);
+  assert.equal(res?.medianSeconds, 60);
+  assert.equal(res?.label, '1m median reply');
+});
+
+test('parseInstagramExportFiles merges multi-file threads, deduplicates, infers viewer, and avoids fake likes', () => {
+  const dayMs = 1730000000000;
+  const file1 = {
+    fileName: 'message_1.json',
+    data: {
+      participants: [{ name: 'Alex' }, { name: 'Maya \u00f0\u009f\u0094\u00a5' }],
+      messages: [
+        {
+          sender_name: 'Maya \u00f0\u009f\u0094\u00a5',
+          timestamp_ms: dayMs,
+          share: {
+            link: 'https://www.instagram.com/reel/ReelOne123/',
+            original_content_owner: 'film.archive',
+            share_text: 'Look at this #cinema',
+          },
+          reactions: [{ reaction: '\u00f0\u009f\u0092\u0080', actor: 'Alex' }],
+        },
+      ],
+    },
+  };
+  const file2 = {
+    fileName: 'message_2.json',
+    data: {
+      participants: [{ name: 'Maya \u00f0\u009f\u0094\u00a5' }, { name: 'Alex' }],
+      messages: [
+        // Duplicate of file1 message should be deduplicated
+        {
+          sender_name: 'Maya \u00f0\u009f\u0094\u00a5',
+          timestamp_ms: dayMs,
+          share: {
+            link: 'https://www.instagram.com/reel/ReelOne123/',
+          },
+        },
+        {
+          sender_name: 'Alex',
+          timestamp_ms: dayMs + 45000,
+          share: {
+            link: 'https://www.instagram.com/reel/ReelTwo456/',
+            original_content_owner: 'tokyo.frames',
+          },
+        },
+      ],
+    },
+  };
+  const file3 = {
+    fileName: 'message_1_other.json',
+    data: {
+      participants: [{ name: 'Alex' }, { name: 'Marcus' }],
+      messages: [
+        {
+          sender_name: 'Marcus',
+          timestamp_ms: dayMs + 90000,
+          share: { link: 'https://www.instagram.com/reel/ReelThree789/' },
+        },
+      ],
+    },
+  };
+
+  const parsed = parseInstagramExportFiles([file1, file2, file3], { nowMs: dayMs + 100000 });
+  assert.equal(parsed.detectedViewerName, 'Alex');
+  assert.equal(parsed.threadsMerged, 2);
+  assert.equal(parsed.friends.length, 2);
+
+  const maya = parsed.friends[0];
+  assert.equal(maya.name, 'Maya 🔥');
+  assert.equal(maya.totalReels, 2); // Not 3! Deduplicated across message_1 & message_2
+  assert.equal(maya.friendCount, 1);
+  assert.equal(maya.youCount, 1);
+  assert.equal(maya.reactions[0].emoji, '💀');
+  assert.equal(maya.totalReelLikes, null); // Never fabricated!
+  assert.equal(maya.responseReflex, '45s median reply');
+});
+
+test('filterAndSortFriends and aggregateGlobalStats work deterministically', () => {
+  const groups = filterAndSortFriends(DEMO_FRIENDS, '', 'groups');
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].name, 'Weekend Crew Chat');
+
+  const nightOwls = filterAndSortFriends(DEMO_FRIENDS, 'maya', 'night');
+  assert.equal(nightOwls.length, 1);
+  assert.equal(nightOwls[0].id, 'demo_maya');
+
+  const stats = aggregateGlobalStats(DEMO_FRIENDS);
+  assert.equal(stats.totalThreads, 6);
+  assert.ok(stats.totalReels > 0);
+  assert.equal(computeNightScore(new Array(24).fill(0), 0), 0);
+});
+
+test('encryptInstagramPassword builds valid #PWD_INSTAGRAM_BROWSER:10 payload and decrypts cleanly', () => {
+  const kp = nacl.box.keyPair();
+  const pubHex = Buffer.from(kp.publicKey).toString('hex');
+  const ts = 1764500000;
+  const enc = encryptInstagramPassword('MySecretPass!99', pubHex, 42, '10', ts);
+
+  assert.ok(enc.startsWith(`#PWD_INSTAGRAM_BROWSER:10:${ts}:`));
+  const b64 = enc.split(':')[3];
+  const buf = Buffer.from(b64, 'base64');
+
+  assert.equal(buf[0], 1);
+  assert.equal(buf[1], 42);
+  const sealedLen = buf.readUInt16LE(2);
+  const sealedKey = buf.subarray(4, 4 + sealedLen);
+  const authTag = buf.subarray(4 + sealedLen, 4 + sealedLen + 16);
+  const ciphertext = buf.subarray(4 + sealedLen + 16);
+
+  const aesKey = sealedbox.open(Uint8Array.from(sealedKey), kp.publicKey, kp.secretKey);
+  assert.ok(aesKey);
+
+  const decipher = crypto.createDecipheriv('aes-256-gcm', Buffer.from(aesKey!), Buffer.alloc(12, 0));
+  decipher.setAAD(Buffer.from(String(ts), 'utf8'));
+  decipher.setAuthTag(authTag);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  assert.equal(plain, 'MySecretPass!99');
+});
+
+test('parseInstagramLoginMeta, mergeCookieJar, and sanitizeInstagramChallengePath enforce safe boundaries', () => {
+  const kp = nacl.box.keyPair();
+  const pubHex = Buffer.from(kp.publicKey).toString('hex');
+  const meta = parseInstagramLoginMeta(
+    {
+      'ig-set-password-encryption-web-key-id': '77',
+      'ig-set-password-encryption-web-pub-key': pubHex,
+      'ig-set-password-encryption-web-key-version': '10',
+    },
+    '{"csrf_token":"abc123"}'
+  );
+  assert.equal(meta?.keyId, 77);
+  assert.equal(meta?.publicKeyHex, pubHex);
+  assert.equal(meta?.csrfToken, 'abc123');
+
+  const jar = mergeCookieJar({ mid: 'm1' }, ['csrftoken=c1; Path=/; Secure', 'sessionid=s1; HttpOnly']);
+  assert.equal(formatCookieHeader(jar), 'mid=m1; csrftoken=c1; sessionid=s1');
+
+  assert.equal(sanitizeInstagramChallengePath('/challenge/123/abc/'), '/challenge/123/abc/');
+  assert.equal(sanitizeInstagramChallengePath('/api/v1/challenge/123/abc/'), '/api/v1/challenge/123/abc/');
+  assert.equal(toInstagramChallengeApiPath('/challenge/123/abc/'), '/api/v1/challenge/123/abc/');
+  assert.equal(toInstagramChallengeApiPath('/api/v1/challenge/123/abc/'), '/api/v1/challenge/123/abc/');
+  assert.equal(
+    sanitizeInstagramChallengePath('https://www.instagram.com/challenge/123/?next=/'),
+    '/challenge/123/?next=/'
+  );
+  assert.equal(sanitizeInstagramChallengePath('https://evil.example.com/challenge/123/'), null);
+  assert.equal(sanitizeInstagramChallengePath('http://127.0.0.1/challenge/'), null);
+});
+
+test('parseInstagramLoginMeta ignores unrelated version:2 in HTML and extracts version:10 + datr + rolloutHash', () => {
+  const kp = nacl.box.keyPair();
+  const pubHex = Buffer.from(kp.publicKey).toString('hex');
+  const html = `
+    <script>{"schema":{"version":2},"client_revision":1056549759}</script>
+    <script>{"_js_datr":{"value":"datrVal99"},"csrf_token":"csrfVal88"}</script>
+    <script>["InstagramPasswordEncryption",[],{"key_id":"7","public_key":"${pubHex}","version":"10"}]</script>
+  `;
+  const meta = parseInstagramLoginMeta({}, html);
+  assert.ok(meta);
+  assert.equal(meta.keyId, 7);
+  assert.equal(meta.publicKeyHex, pubHex);
+  assert.equal(meta.version, '10');
+  assert.equal(meta.csrfToken, 'csrfVal88');
+  assert.equal(meta.rolloutHash, '1056549759');
+  assert.equal(meta.datr, 'datrVal99');
+});
+
+test('extractInstagramJsonFromZip reads zip buffers and extracts Instagram messages JSON', async () => {
+  const fileContent = JSON.stringify({
+    participants: [{ name: 'Alex' }, { name: 'Jordan' }],
+    messages: [
+      {
+        sender_name: 'Jordan',
+        timestamp_ms: 1730000000000,
+        share: { link: 'https://www.instagram.com/reel/C9xDemoZip/' },
+      },
+    ],
+  });
+
+  const zipData = zipSync({
+    'your_instagram_activity/messages/inbox/jordan_123/message_1.json': strToU8(fileContent),
+    'unrelated_notes.txt': strToU8('not a json file'),
+  });
+
+  const extracted = await extractInstagramJsonFromZip(zipData);
+  assert.equal(extracted.length, 1);
+  assert.ok(extracted[0].fileName.includes('message_1.json'));
+  assert.equal((extracted[0].data as any).participants[0].name, 'Alex');
+});
+
+test('generateLocalAiRoast and buildGeminiPrompt generate coherent outputs across all styles', () => {
+  const friend = DEMO_FRIENDS[0];
+
+  const roast = generateLocalAiRoast(friend, 'You', 'roast');
+  assert.ok(roast.length > 20);
+  assert.ok(roast.includes('Maya') || roast.includes('reels'));
+
+  const diagnosis = generateLocalAiRoast(friend, 'You', 'diagnosis');
+  assert.ok(diagnosis.length > 20);
+  assert.ok(diagnosis.includes('Diagnosis:') && diagnosis.includes('Prescription:'));
+
+  const wholesome = generateLocalAiRoast(friend, 'You', 'wholesome');
+  assert.ok(wholesome.length > 20);
+
+  const promptRoast = buildGeminiPrompt(friend, 'You', 'roast');
+  assert.ok(promptRoast.includes('Maya Lin'));
+  assert.ok(promptRoast.includes('TELEMETRY DATA'));
+});
