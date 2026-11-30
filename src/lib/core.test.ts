@@ -219,7 +219,7 @@ test('parseInstagramLoginMeta, mergeCookieJar, and sanitizeInstagramChallengePat
 
   assert.equal(sanitizeInstagramChallengePath('/challenge/123/abc/'), '/challenge/123/abc/');
   assert.equal(sanitizeInstagramChallengePath('/api/v1/challenge/123/abc/'), '/api/v1/challenge/123/abc/');
-  assert.equal(toInstagramChallengeApiPath('/challenge/123/abc/'), '/api/v1/challenge/123/abc/');
+  assert.equal(toInstagramChallengeApiPath('/challenge/123/abc/'), '/challenge/123/abc/');
   assert.equal(toInstagramChallengeApiPath('/api/v1/challenge/123/abc/'), '/api/v1/challenge/123/abc/');
   assert.equal(
     sanitizeInstagramChallengePath('https://www.instagram.com/challenge/123/?next=/'),

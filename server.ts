@@ -185,8 +185,13 @@ function rawHttpsRequest(
               Referer: urlStr,
               ...(nextCookieHeader ? { Cookie: nextCookieHeader } : {}),
             };
-            const nextMethod = status === 307 || status === 308 ? method : 'GET';
-            const nextBody = nextMethod === 'GET' ? undefined : body;
+            const isSameDomain = new URL(nextUrl).hostname.endsWith('instagram.com');
+            const shouldPreservePost =
+              method === 'POST' &&
+              body !== undefined &&
+              (status === 307 || status === 308 || isSameDomain);
+            const nextMethod = shouldPreservePost ? 'POST' : 'GET';
+            const nextBody = shouldPreservePost ? body : undefined;
 
             rawHttpsRequest(nextUrl, nextMethod, nextHeaders, nextBody, redirectCount + 1)
               .then(resolve)
@@ -991,13 +996,15 @@ app.post('/api/ig/login/2fa/resend-sms', async (req, res) => {
     const smsBody = new URLSearchParams({
       two_factor_identifier: pending.twoFactorIdentifier,
       username: pending.username,
+      device_id: pending.deviceId || `android-${crypto.randomBytes(8).toString('hex')}`,
       ...(pending.csrfToken ? { csrf_token: pending.csrfToken } : {}),
     }).toString();
 
     const candidateUrls = [
       'https://www.instagram.com/api/v1/web/accounts/send_two_factor_login_sms/',
-      'https://www.instagram.com/api/v1/web/accounts/resend_two_factor_sms/',
       'https://i.instagram.com/api/v1/accounts/send_two_factor_login_sms/',
+      'https://www.instagram.com/api/v1/web/accounts/resend_two_factor_sms/',
+      'https://www.instagram.com/accounts/login/ajax/two_factor/resend_sms/',
       'https://i.instagram.com/api/v1/two_factor/resend_sms/',
     ];
 
@@ -1011,7 +1018,8 @@ app.post('/api/ig/login/2fa/resend-sms', async (req, res) => {
       const reqHeaders = isMobile
         ? {
             'User-Agent': IG_ANDROID_UA,
-            'X-IG-App-ID': IG_WEB_APP_ID,
+            'X-IG-Capabilities': '36r/Fx8=',
+            'X-IG-Connection-Type': 'WIFI',
             'X-CSRFToken': pending.csrfToken,
             Cookie: formatCookieHeader(pending.cookieJar),
             'Content-Type': 'application/x-www-form-urlencoded',

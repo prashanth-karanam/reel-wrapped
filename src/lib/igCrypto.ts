@@ -178,8 +178,7 @@ export function sanitizeInstagramChallengePath(rawUrl: string): string | null {
 }
 
 export function toInstagramChallengeApiPath(safePath: string): string {
-  if (safePath.startsWith('/api/v1/')) return safePath;
-  if (safePath.startsWith('/challenge')) return `/api/v1${safePath}`;
+  // Preserve the exact path returned by Instagram (e.g. /challenge/... or /api/v1/challenge/...)
   return safePath;
 }
 
