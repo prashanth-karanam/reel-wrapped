@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { FriendDossier } from '../types/reel';
+import { androidStartOfficialLogin, isAndroidApp } from '../lib/androidBridge';
 
 export interface InstagramAuthSuccessPayload {
   username: string;
@@ -164,6 +165,20 @@ export function InstagramLoginForm({
     setInfoMsg(null);
     setIsSubmitting(true);
     try {
+      if (isAndroidApp()) {
+        const result = await androidStartOfficialLogin();
+        if (result.status === 'ok') {
+          await onSuccessRef.current({
+            username: String(result.username || 'instagram_user'),
+            friends: Array.isArray(result.friends) ? result.friends : [],
+            sessionCookie: String(result.sessionCookie || ''),
+          });
+        } else if (result.status !== 'cancelled') {
+          setErrorMsg(result.message || 'Could not complete Instagram sign-in.');
+        }
+        return;
+      }
+
       const res = await fetch('/api/ig/browser-login/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

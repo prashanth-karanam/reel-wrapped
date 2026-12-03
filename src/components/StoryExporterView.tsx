@@ -4,6 +4,7 @@ import type { FriendDossier, StoryTheme } from '../types/reel';
 import { formatNum } from '../lib/telemetry';
 import { renderStoryCardPng } from '../lib/storyCanvas';
 import { Avatar } from './Avatar';
+import { androidSavePngDataUrl, isAndroidApp } from '../lib/androidBridge';
 
 interface StoryExporterViewProps {
   friends: FriendDossier[];
@@ -48,10 +49,23 @@ export function StoryExporterView({
     try {
       const blob = await renderStoryCardPng(selectedFriend, theme);
       if (!blob) return;
+      const filename = `reel-wrapped-${selectedFriend.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${theme}.png`;
+
+      if (isAndroidApp()) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl && androidSavePngDataUrl(dataUrl, filename)) {
+          return;
+        }
+      }
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `reel-wrapped-${selectedFriend.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${theme}.png`;
+      a.download = filename;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } finally {

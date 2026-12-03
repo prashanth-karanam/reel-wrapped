@@ -33,6 +33,7 @@ import { SpectatorModal } from './components/SpectatorModal';
 import { WrappedStoryModal } from './components/WrappedStoryModal';
 import { AccountsModal } from './components/AccountsModal';
 import type { InstagramAuthSuccessPayload } from './components/InstagramLoginForm';
+import { androidScanSession, androidScanThread, isAndroidApp } from './lib/androidBridge';
 
 type AppTab = 'leaderboard' | 'dossier' | 'ghost' | 'story';
 
@@ -205,24 +206,40 @@ export default function App() {
     setIsBusy(true);
     setErrorMessage(null);
     try {
-      const res = await fetch('/api/ig/scan-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionCookie, pages: 3 }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.status !== 'ok') {
-        setErrorMessage(data.message || 'Instagram rejected the session cookie.');
-        return;
+      let username = 'instagram_user';
+      let friendsList: FriendDossier[] = [];
+      let normalizedCookie = sessionCookie;
+
+      if (isAndroidApp()) {
+        const result = await androidScanSession(sessionCookie, 3);
+        if (!result.ok) {
+          setErrorMessage(result.message);
+          return;
+        }
+        username = result.username;
+        friendsList = result.friends;
+        normalizedCookie = result.sessionCookie;
+      } else {
+        const res = await fetch('/api/ig/scan-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionCookie, pages: 3 }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.status !== 'ok') {
+          setErrorMessage(data.message || 'Instagram rejected the session cookie.');
+          return;
+        }
+        friendsList = Array.isArray(data.friends) ? data.friends : [];
+        username = String(data.username || 'instagram_user');
       }
-      const friendsList: FriendDossier[] = Array.isArray(data.friends) ? data.friends : [];
+
       if (friendsList.length === 0) {
         setErrorMessage('Inbox connected, but zero DM threads were returned.');
         return;
       }
-      const username = String(data.username || 'instagram_user');
       const accountKey = `live_${username.toLowerCase().replace(/[^a-z0-9_]/g, '')}`;
-      saveSessionCookieForAccount(accountKey, sessionCookie);
+      saveSessionCookieForAccount(accountKey, normalizedCookie);
       const vault: AccountVault = {
         accountKey,
         username: `@${username}`,
@@ -271,20 +288,29 @@ export default function App() {
 
     setScanningFriendId(friend.id);
     try {
-      const res = await fetch('/api/ig/scan-thread', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionCookie: cookie,
-          threadId: friend.threadId,
-          cursor: friend.oldestCursor,
-          pages: 5,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.status !== 'ok') {
-        showToast(data.message || 'Could not load older messages.');
-        return;
+      let data: any;
+      if (isAndroidApp()) {
+        data = await androidScanThread(cookie, friend.threadId, friend.oldestCursor, 5);
+        if (!data.ok) {
+          showToast(data.message || 'Could not load older messages.');
+          return;
+        }
+      } else {
+        const res = await fetch('/api/ig/scan-thread', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionCookie: cookie,
+            threadId: friend.threadId,
+            cursor: friend.oldestCursor,
+            pages: 5,
+          }),
+        });
+        data = await res.json();
+        if (!res.ok || data.status !== 'ok') {
+          showToast(data.message || 'Could not load older messages.');
+          return;
+        }
       }
 
       const viewerPk = String(data.viewerPk || '');

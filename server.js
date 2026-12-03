@@ -128,6 +128,255 @@ function extractReelShortcode(urlOrText) {
   return match ? match[1] : "";
 }
 
+// src/lib/directInboxParser.ts
+function parseTimestampMs(rawTs) {
+  const n = Number(rawTs || 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n > 1e14) return Math.floor(n / 1e3);
+  if (n > 1e11) return Math.floor(n);
+  return Math.floor(n * 1e3);
+}
+function extractDirectItemData(item) {
+  const xmaRaw = Array.isArray(item.xma_media_share) ? item.xma_media_share[0] : item.xma_media_share;
+  const clipMedia = item.clip?.clip || item.clip || item.media_share || item.felix_share?.video || xmaRaw || null;
+  const itemType = String(item.item_type || "");
+  const isReel = itemType === "clip" || itemType === "media_share" || itemType === "felix_share" || itemType === "xma_reel_share" || itemType === "xma_media_share" || itemType === "xma_clip" || Boolean(clipMedia);
+  if (!isReel) {
+    return { isReel: false };
+  }
+  const userObj = clipMedia?.user || clipMedia?.owner || {};
+  const ownerHandle = String(userObj.username || xmaRaw?.header_title_text || "").replace(/^@/, "");
+  const captionText = String(
+    clipMedia?.caption?.text || xmaRaw?.caption_body_text || xmaRaw?.subtitle_text || item.text || ""
+  ).trim();
+  const shortcode = String(
+    clipMedia?.code || clipMedia?.shortcode || extractReelShortcode(String(xmaRaw?.target_url || "")) || ""
+  );
+  const reelUrl = shortcode ? `https://www.instagram.com/reel/${shortcode}/` : String(xmaRaw?.target_url || "");
+  const rawVideoUrl = String(
+    clipMedia?.video_versions?.[0]?.url || item.visual_media?.media?.video_versions?.[0]?.url || ""
+  );
+  const videoUrl = rawVideoUrl ? `/api/ig/media-proxy?url=${encodeURIComponent(rawVideoUrl)}` : void 0;
+  const likeCount = Number(clipMedia?.like_count ?? xmaRaw?.preview_media?.like_count ?? 0);
+  const commentCount = Number(clipMedia?.comment_count ?? xmaRaw?.preview_media?.comment_count ?? 0);
+  return {
+    isReel: true,
+    ownerHandle,
+    captionText,
+    shortcode,
+    reelUrl,
+    videoUrl,
+    likeCount: Number.isFinite(likeCount) && likeCount > 0 ? likeCount : 0,
+    commentCount: Number.isFinite(commentCount) && commentCount > 0 ? commentCount : 0
+  };
+}
+async function buildFriendsFromDirectInbox(inboxJson, dsUserIdFallback, maxPages, fetchJson) {
+  const viewerPk = String(inboxJson.viewer?.pk || dsUserIdFallback || "");
+  const viewerUsername = String(inboxJson.viewer?.username || "instagram_user");
+  const threads = Array.isArray(inboxJson.inbox?.threads) ? inboxJson.inbox.threads : [];
+  const friends = [];
+  const threadLimit = Math.min(threads.length, 15);
+  for (let idx = 0; idx < threadLimit; idx++) {
+    const t = threads[idx];
+    const threadId = String(t.thread_id || "");
+    const users = Array.isArray(t.users) ? t.users : [];
+    const isGroup = users.length > 1 || Boolean(t.is_group);
+    const primaryUser = users[0] || {};
+    const friendName = String(
+      t.thread_title || primaryUser.full_name || primaryUser.username || `Thread ${idx + 1}`
+    );
+    const friendHandle = isGroup ? `${users.length + 1} members` : `@${primaryUser.username || friendName.toLowerCase().replace(/[^a-z0-9_]/g, "")}`;
+    const avatar = primaryUser.profile_pic_url ? `/api/ig/media-proxy?url=${encodeURIComponent(primaryUser.profile_pic_url)}` : "";
+    const seenItemIds = /* @__PURE__ */ new Set();
+    const allItems = [];
+    for (const item of t.items || []) {
+      const iid = String(item.item_id || "");
+      if (iid && seenItemIds.has(iid)) continue;
+      if (iid) seenItemIds.add(iid);
+      allItems.push(item);
+    }
+    let cursor = t.oldest_cursor || null;
+    let hasOlder = Boolean(t.has_older && cursor);
+    let page = 0;
+    while (hasOlder && cursor && page < maxPages) {
+      page++;
+      try {
+        const tRes = await fetchJson(
+          `direct_v2/threads/${encodeURIComponent(threadId)}/?cursor=${encodeURIComponent(cursor)}&limit=40`
+        );
+        if (tRes.status !== 200 || !tRes.json) break;
+        const pageThread = tRes.json?.thread;
+        const pageItems = pageThread?.items || [];
+        for (const item of pageItems) {
+          const iid = String(item.item_id || "");
+          if (iid && seenItemIds.has(iid)) continue;
+          if (iid) seenItemIds.add(iid);
+          allItems.push(item);
+        }
+        cursor = pageThread?.oldest_cursor || null;
+        hasOlder = Boolean(pageThread?.has_older && cursor && pageItems.length > 0);
+      } catch {
+        break;
+      }
+    }
+    let friendCount = 0;
+    let youCount = 0;
+    let totalLikes = 0;
+    let totalComments = 0;
+    const hourly = new Array(24).fill(0);
+    const daySet = /* @__PURE__ */ new Set();
+    const reactionMap = {};
+    const creatorMap = {};
+    const hashtagMap = {};
+    const turns = [];
+    const ghostMessages = [];
+    const sortedItems = [...allItems].sort(
+      (a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp)
+    );
+    for (let i = 0; i < sortedItems.length; i++) {
+      const item = sortedItems[i];
+      const senderId = String(item.user_id || "");
+      const isMe = Boolean(viewerPk && senderId === viewerPk);
+      const tsMs = parseTimestampMs(item.timestamp);
+      const dt = tsMs > 0 ? new Date(tsMs) : /* @__PURE__ */ new Date();
+      const timeStr = dt.toTimeString().slice(0, 5);
+      if (tsMs > 0) turns.push({ isMe, timestampMs: tsMs });
+      const emojis = item.reactions?.emojis || [];
+      for (const e of emojis) {
+        if (e.emoji) reactionMap[e.emoji] = (reactionMap[e.emoji] || 0) + 1;
+      }
+      const likes = item.reactions?.likes || [];
+      if (likes.length > 0) {
+        reactionMap["\u2764\uFE0F"] = (reactionMap["\u2764\uFE0F"] || 0) + likes.length;
+      }
+      const extracted = extractDirectItemData(item);
+      if (extracted.isReel) {
+        if (isMe) youCount++;
+        else friendCount++;
+        totalLikes += extracted.likeCount;
+        totalComments += extracted.commentCount;
+        if (tsMs > 0) {
+          hourly[dt.getHours()]++;
+          daySet.add(Math.floor(tsMs / 864e5));
+        }
+        if (extracted.ownerHandle) {
+          creatorMap[extracted.ownerHandle] = (creatorMap[extracted.ownerHandle] || 0) + 1;
+        }
+        const tags = extracted.captionText.match(/#[a-zA-Z0-9_\u00c0-\u024e]+/g) || [];
+        for (const tag of tags) {
+          const low = tag.toLowerCase();
+          hashtagMap[low] = (hashtagMap[low] || 0) + 1;
+        }
+        if (ghostMessages.length < 150) {
+          ghostMessages.push({
+            id: String(item.item_id || `live_${idx}_${i}`),
+            time: timeStr,
+            timestampMs: tsMs,
+            sender: isMe ? "You" : friendName,
+            isMe,
+            isReel: true,
+            textOrUrl: extracted.reelUrl || extracted.captionText || "Shared Reel",
+            shortcode: extracted.shortcode || void 0,
+            reelUrl: extracted.reelUrl || void 0,
+            videoUrl: extracted.videoUrl,
+            creator: extracted.ownerHandle ? `@${extracted.ownerHandle}` : void 0,
+            caption: extracted.captionText || void 0
+          });
+        }
+      } else if (item.item_type === "text" && item.text && ghostMessages.length < 150) {
+        ghostMessages.push({
+          id: String(item.item_id || `live_${idx}_${i}`),
+          time: timeStr,
+          timestampMs: tsMs,
+          sender: isMe ? "You" : friendName,
+          isMe,
+          isReel: false,
+          textOrUrl: String(item.text)
+        });
+      }
+    }
+    const totalReels = friendCount + youCount;
+    const { friendRatio, youRatio } = computeRatio(friendCount, totalReels);
+    const streakStats = computeStreakStats(daySet);
+    const nightScore = computeNightScore(hourly, totalReels);
+    const reflex = computeResponseReflex(turns);
+    const { statusTag, primaryRole } = classifyArchetype(
+      friendName,
+      friendRatio,
+      nightScore,
+      streakStats.displayStreak,
+      isGroup
+    );
+    const topCreators = Object.entries(creatorMap).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([handle, count], cIdx) => ({
+      rank: cIdx + 1,
+      handle: `@${handle}`,
+      count,
+      tag: `${count} shared reel${count === 1 ? "" : "s"}`
+    }));
+    const topHashtags = Object.entries(hashtagMap).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([tag, count]) => ({
+      tag,
+      count,
+      pct: `${Math.min(100, Math.max(1, Math.round(count / Math.max(1, totalReels) * 100)))}%`
+    }));
+    const topReactions = Object.entries(reactionMap).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([emoji, count]) => ({ emoji, count }));
+    const seenTs = Number(t.last_seen_at?.[String(primaryUser.pk || "")]?.timestamp || 0);
+    const latestTs = Number(sortedItems[0]?.timestamp || 0);
+    let seenStatus = "Seen (Active)";
+    let unseenCount = 0;
+    if (seenTs && latestTs && seenTs < latestTs && String(sortedItems[0]?.user_id || "") === viewerPk) {
+      seenStatus = "Delivered (Unseen)";
+      unseenCount = 1;
+    }
+    friends.push({
+      id: `live_${threadId || idx}`,
+      threadId,
+      rank: 0,
+      name: friendName,
+      handle: friendHandle,
+      avatar,
+      isGroup,
+      participants: users.map((u) => String(u.full_name || u.username || "")).filter(Boolean),
+      totalReels,
+      messagesScanned: sortedItems.length,
+      friendCount,
+      youCount,
+      friendRatio,
+      youRatio,
+      streak: streakStats.displayStreak,
+      activeStreak: streakStats.activeStreak,
+      bestStreak: streakStats.bestStreak,
+      streakLabel: streakStats.streakLabel,
+      nightScore,
+      nightTitle: nightScore >= 40 ? "Late-Night Reel Curators" : "Daytime Reel Exchange",
+      nightDesc: `${nightScore}% of shared reels were exchanged between 11 PM and 4 AM across ${formatNum(sortedItems.length)} messages.`,
+      primaryRole,
+      statusTag,
+      statusSubtitle: `${friendName.split(" ")[0]} sent ${formatNum(friendCount)} \xB7 You sent ${formatNum(youCount)}`,
+      topGenre: topCreators[0] ? `Top creator ${topCreators[0].handle}` : `${formatNum(sortedItems.length)} messages scanned`,
+      responseReflex: reflex ? reflex.label : null,
+      responseMedianSeconds: reflex ? reflex.medianSeconds : null,
+      seenStatus,
+      unseenCount,
+      hourlyHistogram: hourly,
+      reactions: topReactions,
+      hashtags: topHashtags,
+      audioTracks: [],
+      creators: topCreators,
+      ghostMessages,
+      totalReelLikes: totalLikes > 0 ? totalLikes : null,
+      totalReelComments: totalComments > 0 ? totalComments : null,
+      oldestCursor: cursor,
+      hasOlder,
+      scanComplete: !hasOlder
+    });
+  }
+  friends.sort((a, b) => b.totalReels - a.totalReels || b.messagesScanned - a.messagesScanned);
+  friends.forEach((f, idx) => {
+    f.rank = idx + 1;
+  });
+  return { username: viewerUsername, friends };
+}
+
 // src/lib/aiRoast.ts
 function buildGeminiPrompt(friend, viewerName = "You", style = "roast") {
   const topCreator = friend.creators[0]?.handle || "random creators";
@@ -792,47 +1041,6 @@ async function fetchInstagramLoginBootstrap() {
     rolloutHash: meta.rolloutHash
   };
 }
-function extractDirectItemData(item) {
-  const xmaRaw = Array.isArray(item.xma_media_share) ? item.xma_media_share[0] : item.xma_media_share;
-  const clipMedia = item.clip?.clip || item.clip || item.media_share || item.felix_share?.video || xmaRaw || null;
-  const itemType = String(item.item_type || "");
-  const isReel = itemType === "clip" || itemType === "media_share" || itemType === "felix_share" || itemType === "xma_reel_share" || itemType === "xma_media_share" || itemType === "xma_clip" || Boolean(clipMedia);
-  if (!isReel) {
-    return { isReel: false };
-  }
-  const userObj = clipMedia?.user || clipMedia?.owner || {};
-  const ownerHandle = String(userObj.username || xmaRaw?.header_title_text || "").replace(/^@/, "");
-  const captionText = String(
-    clipMedia?.caption?.text || xmaRaw?.caption_body_text || xmaRaw?.subtitle_text || item.text || ""
-  ).trim();
-  const shortcode = String(
-    clipMedia?.code || clipMedia?.shortcode || extractReelShortcode(String(xmaRaw?.target_url || "")) || ""
-  );
-  const reelUrl = shortcode ? `https://www.instagram.com/reel/${shortcode}/` : String(xmaRaw?.target_url || "");
-  const rawVideoUrl = String(
-    clipMedia?.video_versions?.[0]?.url || item.visual_media?.media?.video_versions?.[0]?.url || ""
-  );
-  const videoUrl = rawVideoUrl ? `/api/ig/media-proxy?url=${encodeURIComponent(rawVideoUrl)}` : void 0;
-  const likeCount = Number(clipMedia?.like_count ?? xmaRaw?.preview_media?.like_count ?? 0);
-  const commentCount = Number(clipMedia?.comment_count ?? xmaRaw?.preview_media?.comment_count ?? 0);
-  return {
-    isReel: true,
-    ownerHandle,
-    captionText,
-    shortcode,
-    reelUrl,
-    videoUrl,
-    likeCount: Number.isFinite(likeCount) && likeCount > 0 ? likeCount : 0,
-    commentCount: Number.isFinite(commentCount) && commentCount > 0 ? commentCount : 0
-  };
-}
-function parseTimestampMs(rawTs) {
-  const n = Number(rawTs || 0);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  if (n > 1e14) return Math.floor(n / 1e3);
-  if (n > 1e11) return Math.floor(n);
-  return Math.floor(n * 1e3);
-}
 async function fetchDirectApiJson(apiPathAndQuery, parsedAuth, rolloutHash, userAgent) {
   const attempts = [
     {
@@ -900,213 +1108,11 @@ async function scanInstagramInbox(parsedAuth, maxPages, rolloutHash, options = {
     };
   }
   options.onInboxVerified?.();
-  const viewerPk = String(inboxJson.viewer?.pk || parsedAuth.dsUserId || "");
-  const viewerUsername = String(inboxJson.viewer?.username || "instagram_user");
-  const threads = Array.isArray(inboxJson.inbox?.threads) ? inboxJson.inbox.threads : [];
-  const friends = [];
-  const threadLimit = Math.min(threads.length, 15);
-  for (let idx = 0; idx < threadLimit; idx++) {
-    const t = threads[idx];
-    const threadId = String(t.thread_id || "");
-    const users = Array.isArray(t.users) ? t.users : [];
-    const isGroup = users.length > 1 || Boolean(t.is_group);
-    const primaryUser = users[0] || {};
-    const friendName = String(
-      t.thread_title || primaryUser.full_name || primaryUser.username || `Thread ${idx + 1}`
-    );
-    const friendHandle = isGroup ? `${users.length + 1} members` : `@${primaryUser.username || friendName.toLowerCase().replace(/[^a-z0-9_]/g, "")}`;
-    const avatar = primaryUser.profile_pic_url ? `/api/ig/media-proxy?url=${encodeURIComponent(primaryUser.profile_pic_url)}` : "";
-    const seenItemIds = /* @__PURE__ */ new Set();
-    const allItems = [];
-    for (const item of t.items || []) {
-      const iid = String(item.item_id || "");
-      if (iid && seenItemIds.has(iid)) continue;
-      if (iid) seenItemIds.add(iid);
-      allItems.push(item);
-    }
-    let cursor = t.oldest_cursor || null;
-    let hasOlder = Boolean(t.has_older && cursor);
-    let page = 0;
-    while (hasOlder && cursor && page < maxPages) {
-      page++;
-      try {
-        const tRes = await fetchJson(
-          `direct_v2/threads/${encodeURIComponent(threadId)}/?cursor=${encodeURIComponent(cursor)}&limit=40`
-        );
-        if (tRes.status !== 200 || !tRes.json) break;
-        const pageThread = tRes.json?.thread;
-        const pageItems = pageThread?.items || [];
-        for (const item of pageItems) {
-          const iid = String(item.item_id || "");
-          if (iid && seenItemIds.has(iid)) continue;
-          if (iid) seenItemIds.add(iid);
-          allItems.push(item);
-        }
-        cursor = pageThread?.oldest_cursor || null;
-        hasOlder = Boolean(pageThread?.has_older && cursor && pageItems.length > 0);
-      } catch {
-        break;
-      }
-    }
-    let friendCount = 0;
-    let youCount = 0;
-    let totalLikes = 0;
-    let totalComments = 0;
-    const hourly = new Array(24).fill(0);
-    const daySet = /* @__PURE__ */ new Set();
-    const reactionMap = {};
-    const creatorMap = {};
-    const hashtagMap = {};
-    const turns = [];
-    const ghostMessages = [];
-    const sortedItems = [...allItems].sort(
-      (a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp)
-    );
-    for (let i = 0; i < sortedItems.length; i++) {
-      const item = sortedItems[i];
-      const senderId = String(item.user_id || "");
-      const isMe = Boolean(viewerPk && senderId === viewerPk);
-      const tsMs = parseTimestampMs(item.timestamp);
-      const dt = tsMs > 0 ? new Date(tsMs) : /* @__PURE__ */ new Date();
-      const timeStr = dt.toTimeString().slice(0, 5);
-      if (tsMs > 0) turns.push({ isMe, timestampMs: tsMs });
-      const emojis = item.reactions?.emojis || [];
-      for (const e of emojis) {
-        if (e.emoji) reactionMap[e.emoji] = (reactionMap[e.emoji] || 0) + 1;
-      }
-      const likes = item.reactions?.likes || [];
-      if (likes.length > 0) {
-        reactionMap["\u2764\uFE0F"] = (reactionMap["\u2764\uFE0F"] || 0) + likes.length;
-      }
-      const extracted = extractDirectItemData(item);
-      if (extracted.isReel) {
-        if (isMe) youCount++;
-        else friendCount++;
-        totalLikes += extracted.likeCount;
-        totalComments += extracted.commentCount;
-        if (tsMs > 0) {
-          hourly[dt.getHours()]++;
-          daySet.add(Math.floor(tsMs / 864e5));
-        }
-        if (extracted.ownerHandle) {
-          creatorMap[extracted.ownerHandle] = (creatorMap[extracted.ownerHandle] || 0) + 1;
-        }
-        const tags = extracted.captionText.match(/#[a-zA-Z0-9_\u00c0-\u024e]+/g) || [];
-        for (const tag of tags) {
-          const low = tag.toLowerCase();
-          hashtagMap[low] = (hashtagMap[low] || 0) + 1;
-        }
-        if (ghostMessages.length < 150) {
-          ghostMessages.push({
-            id: String(item.item_id || `live_${idx}_${i}`),
-            time: timeStr,
-            timestampMs: tsMs,
-            sender: isMe ? "You" : friendName,
-            isMe,
-            isReel: true,
-            textOrUrl: extracted.reelUrl || extracted.captionText || "Shared Reel",
-            shortcode: extracted.shortcode || void 0,
-            reelUrl: extracted.reelUrl || void 0,
-            videoUrl: extracted.videoUrl,
-            creator: extracted.ownerHandle ? `@${extracted.ownerHandle}` : void 0,
-            caption: extracted.captionText || void 0
-          });
-        }
-      } else if (item.item_type === "text" && item.text && ghostMessages.length < 150) {
-        ghostMessages.push({
-          id: String(item.item_id || `live_${idx}_${i}`),
-          time: timeStr,
-          timestampMs: tsMs,
-          sender: isMe ? "You" : friendName,
-          isMe,
-          isReel: false,
-          textOrUrl: String(item.text)
-        });
-      }
-    }
-    const totalReels = friendCount + youCount;
-    const { friendRatio, youRatio } = computeRatio(friendCount, totalReels);
-    const streakStats = computeStreakStats(daySet);
-    const nightScore = computeNightScore(hourly, totalReels);
-    const reflex = computeResponseReflex(turns);
-    const { statusTag, primaryRole } = classifyArchetype(
-      friendName,
-      friendRatio,
-      nightScore,
-      streakStats.displayStreak,
-      isGroup
-    );
-    const topCreators = Object.entries(creatorMap).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([handle, count], cIdx) => ({
-      rank: cIdx + 1,
-      handle: `@${handle}`,
-      count,
-      tag: `${count} shared reel${count === 1 ? "" : "s"}`
-    }));
-    const topHashtags = Object.entries(hashtagMap).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([tag, count]) => ({
-      tag,
-      count,
-      pct: `${Math.min(100, Math.max(1, Math.round(count / Math.max(1, totalReels) * 100)))}%`
-    }));
-    const topReactions = Object.entries(reactionMap).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([emoji, count]) => ({ emoji, count }));
-    const seenTs = Number(t.last_seen_at?.[String(primaryUser.pk || "")]?.timestamp || 0);
-    const latestTs = Number(sortedItems[0]?.timestamp || 0);
-    let seenStatus = "Seen (Active)";
-    let unseenCount = 0;
-    if (seenTs && latestTs && seenTs < latestTs && String(sortedItems[0]?.user_id || "") === viewerPk) {
-      seenStatus = "Delivered (Unseen)";
-      unseenCount = 1;
-    }
-    friends.push({
-      id: `live_${threadId || idx}`,
-      threadId,
-      rank: 0,
-      name: friendName,
-      handle: friendHandle,
-      avatar,
-      isGroup,
-      participants: users.map((u) => String(u.full_name || u.username || "")).filter(Boolean),
-      totalReels,
-      messagesScanned: sortedItems.length,
-      friendCount,
-      youCount,
-      friendRatio,
-      youRatio,
-      streak: streakStats.displayStreak,
-      activeStreak: streakStats.activeStreak,
-      bestStreak: streakStats.bestStreak,
-      streakLabel: streakStats.streakLabel,
-      nightScore,
-      nightTitle: nightScore >= 40 ? "Late-Night Reel Curators" : "Daytime Reel Exchange",
-      nightDesc: `${nightScore}% of shared reels were exchanged between 11 PM and 4 AM across ${formatNum(sortedItems.length)} messages.`,
-      primaryRole,
-      statusTag,
-      statusSubtitle: `${friendName.split(" ")[0]} sent ${formatNum(friendCount)} \xB7 You sent ${formatNum(youCount)}`,
-      topGenre: topCreators[0] ? `Top creator ${topCreators[0].handle}` : `${formatNum(sortedItems.length)} messages scanned`,
-      responseReflex: reflex ? reflex.label : null,
-      responseMedianSeconds: reflex ? reflex.medianSeconds : null,
-      seenStatus,
-      unseenCount,
-      hourlyHistogram: hourly,
-      reactions: topReactions,
-      hashtags: topHashtags,
-      audioTracks: [],
-      creators: topCreators,
-      ghostMessages,
-      totalReelLikes: totalLikes > 0 ? totalLikes : null,
-      totalReelComments: totalComments > 0 ? totalComments : null,
-      oldestCursor: cursor,
-      hasOlder,
-      scanComplete: !hasOlder
-    });
-  }
-  friends.sort((a, b) => b.totalReels - a.totalReels || b.messagesScanned - a.messagesScanned);
-  friends.forEach((f, idx) => {
-    f.rank = idx + 1;
-  });
+  const parsed = await buildFriendsFromDirectInbox(inboxJson, parsedAuth.dsUserId, maxPages, fetchJson);
   return {
     ok: true,
-    username: viewerUsername,
-    friends
+    username: parsed.username,
+    friends: parsed.friends
   };
 }
 var browserLoginSessions = /* @__PURE__ */ new Map();

@@ -12,6 +12,8 @@ import {
 import type { AiDossierAnalysis, FriendDossier } from '../types/reel';
 import { formatHourLabel, formatNum } from '../lib/telemetry';
 import { Avatar } from './Avatar';
+import { isAndroidApp } from '../lib/androidBridge';
+import { generateLocalAiRoast } from '../lib/aiRoast';
 
 interface DossierViewProps {
   friends: FriendDossier[];
@@ -57,23 +59,32 @@ export function DossierView({
     setIsGeneratingAi(true);
     setAiError(null);
     try {
-      const res = await fetch('/api/ai/roast', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          friend: selectedFriend,
-          style: styleToUse,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.status !== 'ok') {
-        throw new Error(data.message || 'Could not generate analysis');
+      let analysisText = '';
+      let source: 'gemini' | 'local' = 'local';
+
+      if (isAndroidApp()) {
+        analysisText = generateLocalAiRoast(selectedFriend, 'You', styleToUse);
+      } else {
+        const res = await fetch('/api/ai/roast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            friend: selectedFriend,
+            style: styleToUse,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.status !== 'ok') {
+          throw new Error(data.message || 'Could not generate analysis');
+        }
+        analysisText = data.analysis;
+        source = data.source === 'gemini' ? 'gemini' : 'local';
       }
 
       const analysis: AiDossierAnalysis = {
-        text: data.analysis,
+        text: analysisText,
         style: styleToUse,
-        source: data.source === 'gemini' ? 'gemini' : 'local',
+        source,
         timestamp: Date.now(),
       };
 
