@@ -11,6 +11,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.Gravity;
@@ -55,6 +57,8 @@ public class MainActivity extends Activity {
     private WebView mainWebView;
     private ValueCallback<Uri[]> filePathCallback;
     private Dialog loginDialog;
+    private String cachedMobileWebUa =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -69,6 +73,10 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        String rawUa = settings.getUserAgentString();
+        if (rawUa != null && !rawUa.isEmpty()) {
+            cachedMobileWebUa = rawUa.replace("; wv)", ")");
+        }
 
         mainWebView.addJavascriptInterface(new AndroidBridge(), "AndroidReelWrapped");
 
@@ -327,7 +335,7 @@ public class MainActivity extends Activity {
                     if (isMobile) {
                         conn.setRequestProperty("User-Agent", IG_ANDROID_UA);
                     } else {
-                        conn.setRequestProperty("User-Agent", WebSettings.getDefaultUserAgent(MainActivity.this));
+                        conn.setRequestProperty("User-Agent", cachedMobileWebUa);
                         conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
                         conn.setRequestProperty("Referer", "https://www.instagram.com/direct/inbox/");
                     }
@@ -447,12 +455,30 @@ public class MainActivity extends Activity {
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
+        ws.setUserAgentString(cachedMobileWebUa);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(loginWebView, true);
         cm.removeAllCookies(null);
         cm.flush();
+
+        final Handler pollHandler = new Handler(Looper.getMainLooper());
+
+        final Runnable completeWithCookies = () -> {
+            if (!loginFinished.compareAndSet(false, true)) return;
+            pollHandler.removeCallbacksAndMessages(null);
+            cm.flush();
+            String finalCookies = CookieManager.getInstance().getCookie("https://www.instagram.com");
+            if (dialog.isShowing()) dialog.dismiss();
+            try {
+                JSONObject out = new JSONObject();
+                out.put("status", "ok");
+                out.put("sessionCookie", finalCookies != null ? finalCookies : "");
+                emitLoginResultToJs(out);
+            } catch (Exception ignored) {
+            }
+        };
 
         final Runnable checkAuth = () -> {
             if (loginFinished.get() || verifyingNow.get()) return;
@@ -463,28 +489,43 @@ public class MainActivity extends Activity {
             if (cookies == null || !cookies.contains("sessionid=")) return;
 
             if (!verifyingNow.compareAndSet(false, true)) return;
-            new Thread(() -> {
-                try {
-                    String apiJsonStr = new AndroidBridge().fetchInstagramApi("direct_v2/inbox/?limit=1", cookies);
-                    JSONObject apiRes = new JSONObject(apiJsonStr);
-                    int status = apiRes.optInt("status", 0);
-                    String body = apiRes.optString("body", "");
-                    if (status == 200 && body.contains("\"inbox\"")) {
-                        if (loginFinished.compareAndSet(false, true)) {
-                            runOnUiThread(() -> {
-                                if (dialog.isShowing()) dialog.dismiss();
-                            });
-                            JSONObject out = new JSONObject();
-                            out.put("status", "ok");
-                            out.put("sessionCookie", cookies);
-                            emitLoginResultToJs(out);
+            String csrf = extractCookieValue(cookies, "csrftoken");
+            String startFetchJs = "(function(){window.__rwProbe='PENDING';fetch('/api/v1/direct_v2/inbox/?limit=1',{credentials:'include',headers:{'X-IG-App-ID':'936619743392459','X-Requested-With':'XMLHttpRequest','X-CSRFToken':" + JSONObject.quote(csrf) + "}}).then(function(r){return r.text().then(function(t){window.__rwProbe=(r.status===200&&t.indexOf('inbox')!==-1)?'OK':'FAIL';});}).catch(function(){window.__rwProbe='FAIL';});})()";
+
+            loginWebView.evaluateJavascript(startFetchJs, ignored -> {
+                pollHandler.postDelayed(() -> {
+                    if (loginFinished.get()) return;
+                    loginWebView.evaluateJavascript("window.__rwProbe", val -> {
+                        if ("\"OK\"".equals(val)) {
+                            completeWithCookies.run();
                             return;
                         }
-                    }
-                } catch (Exception ignored) {
-                }
-                verifyingNow.set(false);
-            }).start();
+                        new Thread(() -> {
+                            try {
+                                String apiJsonStr = new AndroidBridge().fetchInstagramApi("direct_v2/inbox/?limit=1", cookies);
+                                JSONObject apiRes = new JSONObject(apiJsonStr);
+                                int status = apiRes.optInt("status", 0);
+                                String body = apiRes.optString("body", "");
+                                if (status == 200 && body.contains("\"inbox\"")) {
+                                    runOnUiThread(completeWithCookies);
+                                    return;
+                                }
+                            } catch (Exception ignoredEx) {
+                            }
+                            verifyingNow.set(false);
+                        }).start();
+                    });
+                }, 800);
+            });
+        };
+
+        final Runnable pollTask = new Runnable() {
+            @Override
+            public void run() {
+                if (loginFinished.get() || !dialog.isShowing()) return;
+                checkAuth.run();
+                pollHandler.postDelayed(this, 800);
+            }
         };
 
         loginWebView.setWebViewClient(new WebViewClient() {
@@ -501,7 +542,10 @@ public class MainActivity extends Activity {
             }
         });
 
+        dialog.setOnDismissListener(d -> pollHandler.removeCallbacksAndMessages(null));
+
         dialog.setOnCancelListener(d -> {
+            pollHandler.removeCallbacksAndMessages(null);
             if (loginFinished.compareAndSet(false, true)) {
                 try {
                     JSONObject obj = new JSONObject();
@@ -519,6 +563,7 @@ public class MainActivity extends Activity {
 
         loginWebView.loadUrl("https://www.instagram.com/accounts/login/");
         dialog.show();
+        pollHandler.postDelayed(pollTask, 1000);
     }
 
     private static String readStreamUtf8(InputStream in) {
