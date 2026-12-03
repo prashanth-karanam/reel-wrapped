@@ -1,9 +1,12 @@
 // server.ts
 import express from "express";
 import dotenv from "dotenv";
-import path from "path";
+import fs2 from "node:fs";
+import os from "node:os";
+import path2 from "path";
 import https from "https";
 import crypto2 from "node:crypto";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
 
@@ -327,10 +330,258 @@ function toInstagramChallengeApiPath(safePath) {
   return safePath;
 }
 
+// src/lib/browserAuth.ts
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+function isLoopbackIp(ip) {
+  if (!ip) return false;
+  const normalized = ip.trim().toLowerCase();
+  if (normalized === "::1" || normalized === "localhost") return true;
+  const bareV4 = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
+  return bareV4 === "127.0.0.1" || bareV4.startsWith("127.");
+}
+function classifyInstagramPageUrl(urlStr) {
+  let u;
+  try {
+    u = new URL(String(urlStr || "").trim());
+  } catch {
+    return "other";
+  }
+  const host = u.hostname.toLowerCase();
+  if (host !== "www.instagram.com" && host !== "instagram.com" && host !== "m.instagram.com") {
+    return "other";
+  }
+  const p = u.pathname.toLowerCase();
+  if (p.includes("/two_factor")) {
+    return "2fa";
+  }
+  if (p.startsWith("/challenge") || p.startsWith("/checkpoint") || p.startsWith("/accounts/suspended") || p.startsWith("/consent") || p.startsWith("/privacy/checks")) {
+    return "challenge";
+  }
+  if (p.startsWith("/accounts/login") || p.startsWith("/accounts/emailsignup") || p.startsWith("/accounts/password") || p === "/login" || p === "/login/") {
+    return "login_flow";
+  }
+  return "authenticated";
+}
+function extractInstagramCookiesFromCdp(cookies, nowEpochSec = Math.floor(Date.now() / 1e3)) {
+  if (!Array.isArray(cookies) || cookies.length === 0) return null;
+  const jar = /* @__PURE__ */ new Map();
+  for (const c of cookies) {
+    if (!c || typeof c.name !== "string" || typeof c.value !== "string") continue;
+    const name = c.name.trim();
+    const value = c.value.trim();
+    if (!name || !value || /[;\r\n]/.test(name) || /[;\r\n]/.test(value)) continue;
+    const domain = String(c.domain || "").trim().toLowerCase();
+    if (domain !== ".instagram.com" && domain !== "instagram.com" && domain !== "www.instagram.com") {
+      continue;
+    }
+    if (typeof c.expires === "number" && c.expires > 0 && c.expires < nowEpochSec) {
+      continue;
+    }
+    if (!jar.has(name) || domain === ".instagram.com") {
+      jar.set(name, value);
+    }
+  }
+  const rawSessionId = jar.get("sessionid") || "";
+  if (!rawSessionId) return null;
+  let decodedSessionId = rawSessionId;
+  try {
+    decodedSessionId = decodeURIComponent(rawSessionId);
+  } catch {
+    decodedSessionId = rawSessionId;
+  }
+  let dsUserId = jar.get("ds_user_id") || "";
+  if (!dsUserId) {
+    const firstPart = decodedSessionId.split(/%3A|:/)[0];
+    if (/^\d+$/.test(firstPart)) {
+      dsUserId = firstPart;
+      jar.set("ds_user_id", dsUserId);
+    }
+  }
+  if (!dsUserId) return null;
+  jar.set("sessionid", encodeURIComponent(decodedSessionId));
+  const csrftoken = jar.get("csrftoken") || "";
+  const cookieHeader = Array.from(jar.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
+  return {
+    sessionid: decodedSessionId,
+    dsUserId,
+    csrftoken,
+    cookieHeader
+  };
+}
+function findInstalledChromiumBrowser(options) {
+  const platform = options?.platform ?? process.platform;
+  const env = options?.env ?? process.env;
+  const exists = options?.fileExists ?? ((p) => fs.existsSync(p));
+  const customPath = env.IG_BROWSER_PATH?.trim();
+  if (customPath && exists(customPath)) {
+    return { name: "Custom Chromium Browser", executablePath: customPath };
+  }
+  if (platform === "win32") {
+    const programFiles = env.ProgramFiles || "C:\\Program Files";
+    const programFilesX86 = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const localAppData = env.LocalAppData || "";
+    const candidates = [
+      { name: "Google Chrome", executablePath: path.join(programFiles, "Google", "Chrome", "Application", "chrome.exe") },
+      { name: "Google Chrome", executablePath: path.join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe") },
+      ...localAppData ? [{ name: "Google Chrome", executablePath: path.join(localAppData, "Google", "Chrome", "Application", "chrome.exe") }] : [],
+      { name: "Microsoft Edge", executablePath: path.join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe") },
+      { name: "Microsoft Edge", executablePath: path.join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe") },
+      { name: "Brave", executablePath: path.join(programFiles, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") },
+      ...localAppData ? [{ name: "Brave", executablePath: path.join(localAppData, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") }] : []
+    ];
+    return candidates.find((c) => exists(c.executablePath)) || null;
+  }
+  if (platform === "darwin") {
+    const candidates = [
+      { name: "Google Chrome", executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+      { name: "Microsoft Edge", executablePath: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" },
+      { name: "Brave", executablePath: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser" },
+      { name: "Chromium", executablePath: "/Applications/Chromium.app/Contents/MacOS/Chromium" }
+    ];
+    return candidates.find((c) => exists(c.executablePath)) || null;
+  }
+  const binNames = [
+    { name: "Google Chrome", bin: "google-chrome" },
+    { name: "Google Chrome", bin: "google-chrome-stable" },
+    { name: "Microsoft Edge", bin: "microsoft-edge" },
+    { name: "Chromium", bin: "chromium" },
+    { name: "Chromium", bin: "chromium-browser" },
+    { name: "Brave", bin: "brave-browser" }
+  ];
+  const pathDirs = (env.PATH || "/usr/local/bin:/usr/bin:/bin").split(path.delimiter).filter(Boolean);
+  for (const { name, bin } of binNames) {
+    for (const dir of pathDirs) {
+      const fullPath = path.join(dir, bin);
+      if (exists(fullPath)) {
+        return { name, executablePath: fullPath };
+      }
+    }
+  }
+  return null;
+}
+function getFreeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close(() => reject(new Error("Failed to bind ephemeral loopback port.")));
+        return;
+      }
+      const { port } = addr;
+      srv.close((err) => err ? reject(err) : resolve(port));
+    });
+  });
+}
+async function fetchCdpVersion(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: AbortSignal.timeout(2e3)
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+async function fetchCdpTargets(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+      signal: AbortSignal.timeout(2e3)
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+async function cdpSendCommand(wsUrl, method, params = {}, timeoutMs = 8e3) {
+  const WsCtor = globalThis.WebSocket;
+  if (typeof WsCtor !== "function") {
+    throw new Error("Node runtime does not support native WebSocket (Node 22+ required).");
+  }
+  const ws = new WsCtor(wsUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`CDP connect timeout (${method})`)), timeoutMs);
+    ws.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    ws.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error(`CDP WebSocket connection failed (${method})`));
+      },
+      { once: true }
+    );
+  });
+  try {
+    const reqId = 1;
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.removeEventListener("message", handleMessage);
+        ws.removeEventListener("close", handleClose);
+        reject(new Error(`CDP command timeout (${method})`));
+      }, timeoutMs);
+      const handleClose = () => {
+        clearTimeout(timer);
+        ws.removeEventListener("message", handleMessage);
+        reject(new Error(`CDP WebSocket closed before reply (${method})`));
+      };
+      const handleMessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data));
+          if (parsed.id === reqId) {
+            clearTimeout(timer);
+            ws.removeEventListener("message", handleMessage);
+            ws.removeEventListener("close", handleClose);
+            if (parsed.error) {
+              reject(new Error(parsed.error.message || `CDP error (${method})`));
+            } else {
+              resolve(parsed.result);
+            }
+          }
+        } catch {
+        }
+      };
+      ws.addEventListener("message", handleMessage);
+      ws.addEventListener("close", handleClose, { once: true });
+      ws.send(JSON.stringify({ id: reqId, method, params }));
+    });
+  } finally {
+    try {
+      ws.close();
+    } catch {
+    }
+  }
+}
+async function removeProfileDirSafe(profileDir) {
+  if (!profileDir) return;
+  try {
+    await fs.promises.rm(profileDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 8,
+      retryDelay: 250
+    });
+  } catch {
+  }
+}
+
 // server.ts
 dotenv.config();
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
+var __dirname = path2.dirname(__filename);
 var app = express();
 var PORT = Number(process.env.PORT || 3e3);
 app.use(express.json({ limit: "10mb" }));
@@ -364,6 +615,7 @@ function isAllowedMediaHost(hostname) {
 }
 function parseSessionCookieInput(rawInput) {
   const trimmed = String(rawInput || "").trim();
+  const extraCookies = /* @__PURE__ */ new Map();
   let sessionid = "";
   let dsUserId = "";
   let csrftoken = "";
@@ -373,12 +625,27 @@ function parseSessionCookieInput(rawInput) {
       if (idx <= 0) continue;
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      if (k === "sessionid") sessionid = decodeURIComponent(v);
-      if (k === "ds_user_id") dsUserId = v;
-      if (k === "csrftoken") csrftoken = v;
+      if (!k || !v || /[\r\n]/.test(k) || /[\r\n]/.test(v)) continue;
+      if (k === "sessionid") {
+        try {
+          sessionid = decodeURIComponent(v);
+        } catch {
+          sessionid = v;
+        }
+      } else if (k === "ds_user_id") {
+        dsUserId = v;
+      } else if (k === "csrftoken") {
+        csrftoken = v;
+      } else {
+        extraCookies.set(k, v);
+      }
     }
   } else {
-    sessionid = decodeURIComponent(trimmed);
+    try {
+      sessionid = decodeURIComponent(trimmed);
+    } catch {
+      sessionid = trimmed;
+    }
   }
   if (!dsUserId && sessionid) {
     const firstPart = sessionid.split(/%3A|:/)[0];
@@ -389,6 +656,9 @@ function parseSessionCookieInput(rawInput) {
   const parts = [`sessionid=${encodeURIComponent(sessionid)}`];
   if (dsUserId) parts.push(`ds_user_id=${dsUserId}`);
   if (csrftoken) parts.push(`csrftoken=${csrftoken}`);
+  for (const [k, v] of extraCookies.entries()) {
+    parts.push(`${k}=${v}`);
+  }
   return {
     sessionid,
     dsUserId,
@@ -563,7 +833,7 @@ function parseTimestampMs(rawTs) {
   if (n > 1e11) return Math.floor(n);
   return Math.floor(n * 1e3);
 }
-async function fetchDirectApiJson(apiPathAndQuery, parsedAuth, rolloutHash) {
+async function fetchDirectApiJson(apiPathAndQuery, parsedAuth, rolloutHash, userAgent) {
   const attempts = [
     {
       url: `https://www.instagram.com/api/v1/${apiPathAndQuery}`,
@@ -571,7 +841,8 @@ async function fetchDirectApiJson(apiPathAndQuery, parsedAuth, rolloutHash) {
         parsedAuth.csrftoken,
         parsedAuth.cookieHeader,
         "https://www.instagram.com/direct/inbox/",
-        rolloutHash
+        rolloutHash,
+        userAgent ? { "User-Agent": userAgent } : {}
       )
     },
     {
@@ -608,11 +879,10 @@ async function fetchDirectApiJson(apiPathAndQuery, parsedAuth, rolloutHash) {
   }
   return { status: lastStatus, json: lastJson };
 }
-async function scanInstagramInbox(parsedAuth, maxPages, rolloutHash) {
-  const { status: inboxStatus, json: inboxJson } = await fetchDirectApiJson(
-    "direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=25",
-    parsedAuth,
-    rolloutHash
+async function scanInstagramInbox(parsedAuth, maxPages, rolloutHash, options = {}) {
+  const fetchJson = options.customFetcher || ((p) => fetchDirectApiJson(p, parsedAuth, rolloutHash, options.userAgent));
+  const { status: inboxStatus, json: inboxJson } = await fetchJson(
+    "direct_v2/inbox/?persistentBadging=true&folder=&limit=20&thread_message_limit=25"
   );
   if (!inboxJson) {
     return {
@@ -629,6 +899,7 @@ async function scanInstagramInbox(parsedAuth, maxPages, rolloutHash) {
       message: `Instagram denied inbox access (${detail}). Refresh your session or approve any security prompt in the Instagram app.`
     };
   }
+  options.onInboxVerified?.();
   const viewerPk = String(inboxJson.viewer?.pk || parsedAuth.dsUserId || "");
   const viewerUsername = String(inboxJson.viewer?.username || "instagram_user");
   const threads = Array.isArray(inboxJson.inbox?.threads) ? inboxJson.inbox.threads : [];
@@ -659,10 +930,8 @@ async function scanInstagramInbox(parsedAuth, maxPages, rolloutHash) {
     while (hasOlder && cursor && page < maxPages) {
       page++;
       try {
-        const tRes = await fetchDirectApiJson(
-          `direct_v2/threads/${encodeURIComponent(threadId)}/?cursor=${encodeURIComponent(cursor)}&limit=40`,
-          parsedAuth,
-          rolloutHash
+        const tRes = await fetchJson(
+          `direct_v2/threads/${encodeURIComponent(threadId)}/?cursor=${encodeURIComponent(cursor)}&limit=40`
         );
         if (tRes.status !== 200 || !tRes.json) break;
         const pageThread = tRes.json?.thread;
@@ -840,6 +1109,340 @@ async function scanInstagramInbox(parsedAuth, maxPages, rolloutHash) {
     friends
   };
 }
+var browserLoginSessions = /* @__PURE__ */ new Map();
+function scheduleBrowserSessionEviction(sessionId) {
+  const timer = setTimeout(() => {
+    browserLoginSessions.delete(sessionId);
+  }, 6e4);
+  timer.unref?.();
+}
+async function closeBrowserLoginSession(session, phase, message) {
+  session.stopped = true;
+  if (phase) session.phase = phase;
+  if (message) session.message = message;
+  if (session.browserWsUrl) {
+    try {
+      await cdpSendCommand(session.browserWsUrl, "Browser.close", {}, 1500);
+    } catch {
+    }
+  }
+  try {
+    if (!session.proc.killed && session.proc.exitCode === null) {
+      session.proc.kill();
+    }
+  } catch {
+  }
+  await removeProfileDirSafe(session.profileDir);
+  scheduleBrowserSessionEviction(session.id);
+}
+async function fetchDirectApiViaCdpPage(pageWsUrl, apiPathAndQuery, csrfToken) {
+  try {
+    const expr = `(async (pathAndQuery, csrf) => {
+      try {
+        const headers = {
+          'x-ig-app-id': ${JSON.stringify(IG_WEB_APP_ID)},
+          'x-requested-with': 'XMLHttpRequest',
+        };
+        if (csrf) headers['x-csrftoken'] = csrf;
+        const res = await fetch('/api/v1/' + pathAndQuery, {
+          method: 'GET',
+          credentials: 'include',
+          headers,
+        });
+        const text = await res.text();
+        return JSON.stringify({ status: res.status, text });
+      } catch (e) {
+        return JSON.stringify({ status: 0, text: '' });
+      }
+    })(${JSON.stringify(apiPathAndQuery)}, ${JSON.stringify(csrfToken)})`;
+    const evalRes = await cdpSendCommand(
+      pageWsUrl,
+      "Runtime.evaluate",
+      { expression: expr, awaitPromise: true, returnByValue: true },
+      12e3
+    );
+    const rawVal = evalRes?.result?.value;
+    if (typeof rawVal !== "string") return { status: 0, json: null };
+    const outer = JSON.parse(rawVal);
+    let parsedJson = null;
+    try {
+      parsedJson = outer.text ? JSON.parse(outer.text) : null;
+    } catch {
+      parsedJson = null;
+    }
+    return { status: Number(outer.status || 0), json: parsedJson };
+  } catch {
+    return { status: 0, json: null };
+  }
+}
+async function runBrowserLoginWatcher(session) {
+  let versionInfo = null;
+  for (let attempt = 0; attempt < 40 && !session.stopped; attempt++) {
+    versionInfo = await fetchCdpVersion(session.port);
+    if (versionInfo?.webSocketDebuggerUrl) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  if (session.stopped) return;
+  if (!versionInfo?.webSocketDebuggerUrl) {
+    await closeBrowserLoginSession(
+      session,
+      "error",
+      `Could not attach to the ${session.browserName} window. Try closing extra windows or use Cookie login.`
+    );
+    return;
+  }
+  session.browserWsUrl = versionInfo.webSocketDebuggerUrl;
+  const rawUa = String(versionInfo["User-Agent"] || "");
+  if (rawUa && !rawUa.includes("HeadlessChrome")) {
+    session.browserUserAgent = rawUa;
+  }
+  session.phase = "waiting";
+  session.message = `Sign in on the official Instagram page inside ${session.browserName}.`;
+  let scanFailureCount = 0;
+  while (!session.stopped) {
+    if (Date.now() - session.createdAt > 5 * 60 * 1e3) {
+      await closeBrowserLoginSession(
+        session,
+        "error",
+        "Official Instagram login timed out after 5 minutes. Please try again."
+      );
+      return;
+    }
+    const targets = await fetchCdpTargets(session.port);
+    const pageTargets = targets.filter((t) => t.type === "page" && t.url);
+    const classified = pageTargets.map((t) => ({ target: t, stage: classifyInstagramPageUrl(t.url) }));
+    if (classified.some((item) => item.stage === "challenge")) {
+      session.phase = "challenge";
+      session.message = `Finish Instagram's security check inside the ${session.browserName} window.`;
+      await new Promise((r) => setTimeout(r, 1e3));
+      continue;
+    }
+    if (classified.some((item) => item.stage === "2fa")) {
+      session.phase = "2fa";
+      session.message = `Enter your 2FA code directly inside the ${session.browserName} window.`;
+      await new Promise((r) => setTimeout(r, 1e3));
+      continue;
+    }
+    const authItem = classified.find((item) => item.stage === "authenticated");
+    if (!authItem) {
+      session.phase = "waiting";
+      session.message = `Waiting for you to sign in inside ${session.browserName}...`;
+      await new Promise((r) => setTimeout(r, 1e3));
+      continue;
+    }
+    let cookiesRes = null;
+    try {
+      cookiesRes = await cdpSendCommand(session.browserWsUrl, "Storage.getCookies");
+    } catch {
+      cookiesRes = null;
+    }
+    const extracted = extractInstagramCookiesFromCdp(cookiesRes?.cookies || []);
+    if (!extracted) {
+      session.phase = "waiting";
+      await new Promise((r) => setTimeout(r, 1e3));
+      continue;
+    }
+    const parsedAuth = parseSessionCookieInput(extracted.cookieHeader);
+    const pageWsUrl = authItem.target.webSocketDebuggerUrl;
+    let targetHost = "";
+    try {
+      targetHost = new URL(authItem.target.url).hostname.toLowerCase();
+    } catch {
+      targetHost = "";
+    }
+    const combinedFetcher = async (apiPathAndQuery) => {
+      const nodeRes = await fetchDirectApiJson(
+        apiPathAndQuery,
+        parsedAuth,
+        void 0,
+        session.browserUserAgent
+      );
+      if (nodeRes.json && nodeRes.status < 400) {
+        return nodeRes;
+      }
+      if (pageWsUrl && targetHost === "www.instagram.com") {
+        const browserRes = await fetchDirectApiViaCdpPage(pageWsUrl, apiPathAndQuery, extracted.csrftoken);
+        if (browserRes.json || browserRes.status > 0) {
+          return browserRes;
+        }
+      }
+      return nodeRes;
+    };
+    const scan = await scanInstagramInbox(parsedAuth, 3, void 0, {
+      userAgent: session.browserUserAgent,
+      customFetcher: combinedFetcher,
+      onInboxVerified: () => {
+        session.phase = "scanning";
+        session.message = "Signed in! Scanning your Instagram DM reels...";
+      }
+    });
+    if (session.stopped) return;
+    if (!scan.ok) {
+      const lowerMsg = scan.message.toLowerCase();
+      const isPendingChallenge = lowerMsg.includes("challenge") || lowerMsg.includes("checkpoint") || lowerMsg.includes("login_required");
+      if (isPendingChallenge && scanFailureCount < 15) {
+        scanFailureCount++;
+        session.phase = "challenge";
+        session.message = `Complete verification in ${session.browserName} so Instagram unlocks Direct messages...`;
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      scanFailureCount++;
+      if (scanFailureCount < 3 && scan.statusCode !== 429) {
+        await new Promise((r) => setTimeout(r, 1200));
+        continue;
+      }
+      await closeBrowserLoginSession(session, "error", scan.message);
+      return;
+    }
+    if (scan.friends.length === 0) {
+      await closeBrowserLoginSession(
+        session,
+        "error",
+        `Signed in as @${scan.username}, but your Instagram inbox has zero DM threads to analyze.`
+      );
+      return;
+    }
+    session.result = {
+      username: scan.username,
+      friends: scan.friends,
+      sessionCookie: extracted.cookieHeader
+    };
+    await closeBrowserLoginSession(session, "complete", `Signed in as @${scan.username}!`);
+    return;
+  }
+}
+app.post("/api/ig/browser-login/start", async (req, res) => {
+  try {
+    if (!isLoopbackIp(req.socket.remoteAddress)) {
+      return res.status(400).json({
+        status: "fail",
+        code: "REMOTE_UNSUPPORTED",
+        message: "Opening a local browser login window only works when running Reel Wrapped locally on your machine."
+      });
+    }
+    const browser = findInstalledChromiumBrowser();
+    if (!browser) {
+      return res.status(400).json({
+        status: "fail",
+        code: "NO_LOCAL_BROWSER",
+        message: "No Chrome, Edge, or Brave browser was found on this machine. Use sessionid cookie or password login instead."
+      });
+    }
+    for (const existing of browserLoginSessions.values()) {
+      if (!existing.stopped) {
+        await closeBrowserLoginSession(existing, "cancelled", "Replaced by a new login window.");
+      }
+    }
+    const port = await getFreeLoopbackPort();
+    const profileDir = fs2.mkdtempSync(path2.join(os.tmpdir(), "reel-wrapped-ig-"));
+    const sessionId = crypto2.randomBytes(16).toString("hex");
+    const proc = spawn(
+      browser.executablePath,
+      [
+        `--remote-debugging-port=${port}`,
+        `--user-data-dir=${profileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-sync",
+        "--new-window",
+        "--window-size=480,780",
+        "https://www.instagram.com/accounts/login/"
+      ],
+      { stdio: "ignore" }
+    );
+    const session = {
+      id: sessionId,
+      browserName: browser.name,
+      profileDir,
+      port,
+      proc,
+      phase: "launching",
+      message: `Opening official Instagram login in ${browser.name}...`,
+      stopped: false,
+      createdAt: Date.now()
+    };
+    browserLoginSessions.set(sessionId, session);
+    proc.on("error", (err) => {
+      if (!session.stopped) {
+        void closeBrowserLoginSession(
+          session,
+          "error",
+          `Failed to launch ${browser.name}: ${err?.message || "unknown error"}`
+        );
+      }
+    });
+    proc.on("exit", () => {
+      if (!session.stopped) {
+        session.stopped = true;
+        session.phase = "cancelled";
+        session.message = `${browser.name} window was closed before finishing Instagram login.`;
+        scheduleBrowserSessionEviction(session.id);
+      }
+      void removeProfileDirSafe(session.profileDir);
+    });
+    void runBrowserLoginWatcher(session);
+    return res.json({
+      status: "started",
+      sessionId,
+      browserName: browser.name,
+      message: session.message
+    });
+  } catch (err) {
+    return res.status(500).json({
+      status: "fail",
+      message: err?.message || "Could not launch browser login window."
+    });
+  }
+});
+app.get("/api/ig/browser-login/status", (req, res) => {
+  const sessionId = String(req.query.sessionId || "").trim();
+  const session = browserLoginSessions.get(sessionId);
+  if (!session) {
+    return res.status(404).json({
+      status: "error",
+      message: "Browser login session expired or not found."
+    });
+  }
+  if (session.phase === "complete" && session.result) {
+    return res.json({
+      status: "ok",
+      phase: session.phase,
+      message: session.message,
+      username: session.result.username,
+      friends: session.result.friends,
+      sessionCookie: session.result.sessionCookie
+    });
+  }
+  if (session.phase === "cancelled") {
+    return res.json({
+      status: "cancelled",
+      phase: session.phase,
+      message: session.message
+    });
+  }
+  if (session.phase === "error") {
+    return res.json({
+      status: "error",
+      phase: session.phase,
+      message: session.message
+    });
+  }
+  return res.json({
+    status: "pending",
+    phase: session.phase,
+    browserName: session.browserName,
+    message: session.message
+  });
+});
+app.post("/api/ig/browser-login/cancel", async (req, res) => {
+  const sessionId = String(req.body?.sessionId || "").trim();
+  const session = browserLoginSessions.get(sessionId);
+  if (session && !session.stopped) {
+    await closeBrowserLoginSession(session, "cancelled", "Login cancelled.");
+  }
+  return res.json({ status: "ok" });
+});
 app.post("/api/ig/scan-session", async (req, res) => {
   try {
     const rawCookie = String(req.body?.sessionCookie || "").trim();
@@ -1638,13 +2241,27 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, "dist")));
+    app.use(express.static(path2.join(__dirname, "dist")));
     app.get("*", (_req, res) => {
-      res.sendFile(path.join(__dirname, "dist", "index.html"));
+      res.sendFile(path2.join(__dirname, "dist", "index.html"));
     });
   }
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Reel Wrapped listening on http://localhost:${PORT}`);
   });
 }
+var cleanupAndExit = async () => {
+  for (const session of browserLoginSessions.values()) {
+    if (!session.stopped) {
+      await closeBrowserLoginSession(session, "cancelled", "Server stopping.");
+    }
+  }
+  process.exit(0);
+};
+process.on("SIGINT", () => {
+  void cleanupAndExit();
+});
+process.on("SIGTERM", () => {
+  void cleanupAndExit();
+});
 startServer();

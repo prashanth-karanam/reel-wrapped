@@ -26,6 +26,12 @@ import {
   sanitizeInstagramChallengePath,
   toInstagramChallengeApiPath,
 } from './igCrypto';
+import {
+  classifyInstagramPageUrl,
+  extractInstagramCookiesFromCdp,
+  findInstalledChromiumBrowser,
+  isLoopbackIp,
+} from './browserAuth';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
   assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
@@ -287,4 +293,81 @@ test('generateLocalAiRoast and buildGeminiPrompt generate coherent outputs acros
   const promptRoast = buildGeminiPrompt(friend, 'You', 'roast');
   assert.ok(promptRoast.includes('Maya Lin'));
   assert.ok(promptRoast.includes('TELEMETRY DATA'));
+});
+
+test('classifyInstagramPageUrl detects login, 2fa, challenge, authenticated, and external pages cleanly', () => {
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/accounts/login/'), 'login_flow');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/accounts/login/?next=%2F'), 'login_flow');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/accounts/login/two_factor'), '2fa');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/challenge/action/123/'), 'challenge');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/accounts/suspended/'), 'challenge');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/accounts/onetap/?next=%2F'), 'authenticated');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/'), 'authenticated');
+  assert.equal(classifyInstagramPageUrl('https://www.instagram.com/direct/inbox/'), 'authenticated');
+  assert.equal(classifyInstagramPageUrl('https://help.instagram.com/'), 'other');
+  assert.equal(classifyInstagramPageUrl('https://www.facebook.com/login.php'), 'other');
+  assert.equal(classifyInstagramPageUrl('about:blank'), 'other');
+});
+
+test('extractInstagramCookiesFromCdp extracts valid non-expired Instagram auth cookies and preserves metadata', () => {
+  const now = 2000000000;
+  assert.equal(extractInstagramCookiesFromCdp([], now), null);
+  assert.equal(
+    extractInstagramCookiesFromCdp(
+      [{ name: 'csrftoken', value: 'c1', domain: '.instagram.com' }],
+      now
+    ),
+    null
+  );
+
+  // Expired sessionid is ignored
+  assert.equal(
+    extractInstagramCookiesFromCdp(
+      [
+        { name: 'sessionid', value: '12345%3Aabc%3A1', domain: '.instagram.com', expires: now - 10 },
+        { name: 'ds_user_id', value: '12345', domain: '.instagram.com' },
+      ],
+      now
+    ),
+    null
+  );
+
+  const extracted = extractInstagramCookiesFromCdp(
+    [
+      { name: 'sessionid', value: '987654:tok:27', domain: '.instagram.com', expires: -1 },
+      { name: 'csrftoken', value: 'csrf99', domain: '.instagram.com' },
+      { name: 'rur', value: '"ASH\\054987654\\0541"', domain: '.instagram.com' },
+      { name: 'evil', value: 'x', domain: '.evil.com' },
+    ],
+    now
+  );
+  assert.ok(extracted);
+  assert.equal(extracted.sessionid, '987654:tok:27');
+  assert.equal(extracted.dsUserId, '987654');
+  assert.equal(extracted.csrftoken, 'csrf99');
+  assert.ok(extracted.cookieHeader.includes('sessionid=987654%3Atok%3A27'));
+  assert.ok(extracted.cookieHeader.includes('rur='));
+  assert.ok(!extracted.cookieHeader.includes('evil='));
+});
+
+test('isLoopbackIp and findInstalledChromiumBrowser validate environment safely', () => {
+  assert.equal(isLoopbackIp('127.0.0.1'), true);
+  assert.equal(isLoopbackIp('::1'), true);
+  assert.equal(isLoopbackIp('::ffff:127.0.0.1'), true);
+  assert.equal(isLoopbackIp('203.0.113.5'), false);
+  assert.equal(isLoopbackIp(undefined), false);
+
+  const detectedWin = findInstalledChromiumBrowser({
+    platform: 'win32',
+    env: { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+    fileExists: (p) => p.endsWith('msedge.exe'),
+  });
+  assert.equal(detectedWin?.name, 'Microsoft Edge');
+
+  const detectedCustom = findInstalledChromiumBrowser({
+    platform: 'linux',
+    env: { IG_BROWSER_PATH: '/custom/chrome' },
+    fileExists: (p) => p === '/custom/chrome',
+  });
+  assert.equal(detectedCustom?.executablePath, '/custom/chrome');
 });

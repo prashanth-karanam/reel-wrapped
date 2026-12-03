@@ -4,6 +4,7 @@ A local-first analytics dashboard for Instagram direct message Reel shares. It p
 
 ## Features
 
+- **Official Instagram Browser Sign-In**: Opens `instagram.com/accounts/login/` directly in a local Chrome, Edge, or Brave window, automatically captures your session once signed in, and closes cleanly.
 - **ZIP and Multi-file JSON Parser**: Extracts and merges conversation threads from Meta data downloads directly in the browser.
 - **On-Device Telemetry**: Calculates honest send/receive ratios, active and peak streaks, late-night transmission indexes, and response reflex times.
 - **AI Brainrot Diagnosis**: Powered by Google Gemini 2.5 Flash with an on-device heuristic fallback when offline or when no API key is set.
@@ -15,7 +16,7 @@ A local-first analytics dashboard for Instagram direct message Reel shares. It p
 
 ### Prerequisites
 
-Node.js v20 or higher is required.
+Node.js v22 or higher is required (plus Chrome, Edge, or Brave for direct browser login).
 
 ### Installation
 

@@ -1,5 +1,14 @@
-import { useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  ShieldCheck,
+} from 'lucide-react';
 import type { FriendDossier } from '../types/reel';
 
 export interface InstagramAuthSuccessPayload {
@@ -14,7 +23,15 @@ interface InstagramLoginFormProps {
   compact?: boolean;
 }
 
+type BrowserSessionState = {
+  sessionId: string;
+  browserName: string;
+  phase: 'launching' | 'waiting' | '2fa' | 'challenge' | 'scanning';
+  message: string;
+};
+
 type LoginStep =
+  | { stage: 'official' }
   | { stage: 'credentials' }
   | {
       stage: '2fa';
@@ -46,10 +63,138 @@ export function InstagramLoginForm({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [code, setCode] = useState('');
-  const [step, setStep] = useState<LoginStep>({ stage: 'credentials' });
+  const [step, setStep] = useState<LoginStep>({ stage: 'official' });
+  const [browserSession, setBrowserSession] = useState<BrowserSessionState | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const activeSessionIdRef = useRef<string | null>(null);
+  const onSuccessRef = useRef(onSuccess);
+  onSuccessRef.current = onSuccess;
+
+  const cancelBrowserSessionById = async (sessionId: string) => {
+    try {
+      await fetch('/api/ig/browser-login/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({ sessionId }),
+      });
+    } catch {
+      // ignore network cleanup errors
+    }
+  };
+
+  useEffect(() => {
+    const sid = browserSession?.sessionId;
+    activeSessionIdRef.current = sid || null;
+    if (!sid) return;
+
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+
+    const pollStatus = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(`/api/ig/browser-login/status?sessionId=${encodeURIComponent(sid)}`);
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (data.status === 'ok') {
+          activeSessionIdRef.current = null;
+          setBrowserSession(null);
+          await onSuccessRef.current({
+            username: String(data.username || 'instagram_user'),
+            friends: Array.isArray(data.friends) ? data.friends : [],
+            sessionCookie: String(data.sessionCookie || ''),
+          });
+          return;
+        }
+
+        if (data.status === 'cancelled' || data.status === 'error') {
+          activeSessionIdRef.current = null;
+          setBrowserSession(null);
+          setErrorMsg(data.message || 'Official Instagram sign-in did not complete.');
+          return;
+        }
+
+        if (data.status === 'pending') {
+          setBrowserSession((prev) =>
+            prev && prev.sessionId === sid
+              ? {
+                  ...prev,
+                  phase: data.phase || prev.phase,
+                  browserName: data.browserName || prev.browserName,
+                  message: data.message || prev.message,
+                }
+              : prev
+          );
+        }
+      } catch {
+        // transient local poll error; keep polling briefly
+      }
+
+      if (!cancelled) {
+        timerId = setTimeout(pollStatus, 1100);
+      }
+    };
+
+    timerId = setTimeout(pollStatus, 900);
+
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [browserSession?.sessionId]);
+
+  // Ensure any open login browser window is closed if component unmounts mid-login
+  useEffect(() => {
+    return () => {
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        activeSessionIdRef.current = null;
+        void cancelBrowserSessionById(sid);
+      }
+    };
+  }, []);
+
+  const handleStartBrowserLogin = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setIsSubmitting(true);
+    try {
+      const res = await fetch('/api/ig/browser-login/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json();
+      if (!res.ok || data.status !== 'started' || !data.sessionId) {
+        setErrorMsg(data.message || 'Could not open an official Instagram browser window.');
+        return;
+      }
+      setBrowserSession({
+        sessionId: String(data.sessionId),
+        browserName: String(data.browserName || 'Browser'),
+        phase: 'launching',
+        message: String(data.message || 'Opening Instagram login page...'),
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not reach the local server to launch your browser.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCancelBrowserLogin = async () => {
+    const sid = browserSession?.sessionId;
+    activeSessionIdRef.current = null;
+    setBrowserSession(null);
+    setErrorMsg(null);
+    if (sid) {
+      await cancelBrowserSessionById(sid);
+    }
+  };
 
   const resetToCredentials = () => {
     setStep({ stage: 'credentials' });
@@ -279,6 +424,83 @@ export function InstagramLoginForm({
 
   return (
     <div className={compact ? 'space-y-3' : 'space-y-4'}>
+      {step.stage === 'official' && (
+        <div className="space-y-3.5">
+          {browserSession ? (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-900">
+                <Loader2 className="w-4 h-4 animate-spin text-rose-600 shrink-0" />
+                <span>
+                  {browserSession.phase === 'scanning'
+                    ? 'Signed in! Scanning Inbox...'
+                    : browserSession.phase === '2fa'
+                    ? 'Complete 2FA in Browser'
+                    : browserSession.phase === 'challenge'
+                    ? 'Security Check in Browser'
+                    : 'Waiting for Instagram Sign-In'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 leading-relaxed">{browserSession.message}</p>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Finish logging in on Instagram&apos;s official page in the {browserSession.browserName} window. It closes automatically once your DM reels are loaded.
+              </p>
+              <button
+                type="button"
+                onClick={handleCancelBrowserLogin}
+                className="w-full py-2 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                  <ShieldCheck className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>Log in directly on Instagram&apos;s official page</span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Opens <code className="font-mono text-[11px] text-slate-800">instagram.com/accounts/login/</code> in a clean browser window. Log in normally (SMS codes, email, Authenticator app, or Google/Facebook work right on Instagram) and this app scans your inbox once you&apos;re in.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleStartBrowserLogin}
+                className="w-full py-2.5 px-4 rounded-xl brand-gradient text-white text-sm font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer transition-all inline-flex items-center justify-center gap-2"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>{isSubmitting ? 'Opening Instagram...' : 'Open Official Instagram Login'}</span>
+              </button>
+
+              <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                    setStep({ stage: 'credentials' });
+                  }}
+                  className="hover:text-slate-800 underline cursor-pointer"
+                >
+                  Use username &amp; password form
+                </button>
+                {onUseCookieFallback && (
+                  <button
+                    type="button"
+                    onClick={onUseCookieFallback}
+                    className="hover:text-slate-800 underline cursor-pointer"
+                  >
+                    Or paste sessionid cookie
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {step.stage === 'credentials' && (
         <form onSubmit={handleCredentialsSubmit} className="space-y-3">
           <div className="space-y-1.5">
@@ -335,6 +557,21 @@ export function InstagramLoginForm({
           >
             {isSubmitting ? 'Signing in & Scanning Inbox...' : 'Sign in to Instagram'}
           </button>
+
+          <div className="pt-0.5 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMsg(null);
+                setInfoMsg(null);
+                setStep({ stage: 'official' });
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>Back to Official Instagram Browser Login</span>
+            </button>
+          </div>
         </form>
       )}
 
