@@ -1,8 +1,9 @@
-import type { AccountVault } from '../types/reel';
+import type { AccountVault, CachedThreadArchive } from '../types/reel';
 
 const DB_NAME = 'ReelWrappedVaultDB_v4';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'account_vaults';
+const THREAD_STORE = 'thread_items';
 const ACTIVE_ACCOUNT_KEY = 'rw_active_account_v4';
 const SESSION_COOKIE_PREFIX = 'rw_session_cookie_v4:';
 
@@ -17,6 +18,9 @@ function openVaultDB(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'accountKey' });
+      }
+      if (!db.objectStoreNames.contains(THREAD_STORE)) {
+        db.createObjectStore(THREAD_STORE, { keyPath: 'threadKey' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -44,21 +48,40 @@ export function setActiveAccountKey(accountKey: string): void {
   }
 }
 
+/**
+ * The session cookie has to outlive the app process: Android destroys
+ * sessionStorage when it kills the WebView, which looked to the user like
+ * Instagram signing them out after a scan. It is kept in localStorage instead,
+ * with sessionStorage only as a fallback for cookies saved by older builds.
+ */
 export function saveSessionCookieForAccount(accountKey: string, sessionCookie: string): void {
+  const key = `${SESSION_COOKIE_PREFIX}${accountKey}`;
   try {
     if (sessionCookie) {
-      sessionStorage.setItem(`${SESSION_COOKIE_PREFIX}${accountKey}`, sessionCookie);
+      localStorage.setItem(key, sessionCookie);
     } else {
-      sessionStorage.removeItem(`${SESSION_COOKIE_PREFIX}${accountKey}`);
+      localStorage.removeItem(key);
     }
+  } catch {
+    // ignore quota/privacy errors
+  }
+  try {
+    sessionStorage.removeItem(key);
   } catch {
     // ignore
   }
 }
 
 export function getSessionCookieForAccount(accountKey: string): string {
+  const key = `${SESSION_COOKIE_PREFIX}${accountKey}`;
   try {
-    return sessionStorage.getItem(`${SESSION_COOKIE_PREFIX}${accountKey}`) || '';
+    const stored = localStorage.getItem(key);
+    if (stored) return stored;
+  } catch {
+    // fall through to the legacy store
+  }
+  try {
+    return sessionStorage.getItem(key) || '';
   } catch {
     return '';
   }
@@ -103,6 +126,66 @@ export async function listSavedVaults(): Promise<AccountVault[]> {
   }
 }
 
+export async function loadThreadArchive(
+  accountKey: string,
+  threadId: string
+): Promise<CachedThreadArchive | null> {
+  if (!accountKey || !threadId) return null;
+  try {
+    const db = await openVaultDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(THREAD_STORE, 'readonly');
+      const req = tx.objectStore(THREAD_STORE).get(`${accountKey}::${threadId}`);
+      req.onsuccess = () => resolve((req.result as CachedThreadArchive) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveThreadArchive(archive: CachedThreadArchive): Promise<void> {
+  if (!archive.threadKey) return;
+  try {
+    const db = await openVaultDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(THREAD_STORE, 'readwrite');
+      tx.objectStore(THREAD_STORE).put(archive);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+/** Merges and deduplicates converted direct items newest-first without double-counting. */
+export function mergeLegacyItems(existing: any[], incoming: any[]): any[] {
+  const byKey = new Map<string, any>();
+  const keyFor = (item: any, fallbackIdx: number): string => {
+    const id = String(item?.item_id || '');
+    if (id) return `id:${id}`;
+    const url = String(item?.xma_media_share?.[0]?.target_url || item?.text || '');
+    return `ts:${item?.timestamp || 0}|${item?.user_id || ''}|${item?.item_type || ''}|${url || fallbackIdx}`;
+  };
+  for (let i = 0; i < existing.length; i++) {
+    const item = existing[i];
+    if (item) byKey.set(keyFor(item, i), item);
+  }
+  for (let i = 0; i < incoming.length; i++) {
+    const item = incoming[i];
+    if (!item) continue;
+    const k = keyFor(item, existing.length + i);
+    const prev = byKey.get(k);
+    if (!prev || (!prev.user_id && item.user_id)) {
+      byKey.set(k, item);
+    }
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) => Number(b?.timestamp || 0) - Number(a?.timestamp || 0)
+  );
+}
+
 export async function deleteAccountVault(accountKey: string): Promise<void> {
   const db = await openVaultDB();
   await new Promise<void>((resolve, reject) => {
@@ -121,21 +204,29 @@ export async function purgeAllVaults(): Promise<void> {
   try {
     const db = await openVaultDB();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const stores = db.objectStoreNames.contains(THREAD_STORE)
+        ? [STORE_NAME, THREAD_STORE]
+        : [STORE_NAME];
+      const tx = db.transaction(stores, 'readwrite');
       tx.objectStore(STORE_NAME).clear();
+      if (db.objectStoreNames.contains(THREAD_STORE)) {
+        tx.objectStore(THREAD_STORE).clear();
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   } finally {
     setActiveAccountKey('');
-    try {
-      for (const k of Object.keys(sessionStorage)) {
-        if (k.startsWith(SESSION_COOKIE_PREFIX)) {
-          sessionStorage.removeItem(k);
+    for (const store of [localStorage, sessionStorage]) {
+      try {
+        for (const k of Object.keys(store)) {
+          if (k.startsWith(SESSION_COOKIE_PREFIX)) {
+            store.removeItem(k);
+          }
         }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
   }
 }

@@ -10,8 +10,14 @@ import { buildFriendsFromDirectInbox } from './directInboxParser';
  */
 const INBOX_OPERATION = 'PolarisDirectInboxQuery';
 const INBOX_DOC_ID = '27262915580045003';
+const INBOX_FALLBACK_DOC_ID = '30045970898424867';
+const INBOX_PAGE_OPERATION = 'IGDThreadListOffMsysPaginationQuery';
+const INBOX_PAGE_DOC_ID = '29321173247509160';
 const THREAD_OPERATION = 'IGDThreadDetailQuery';
 const THREAD_DOC_ID = '37117700834487428';
+const THREAD_FALLBACK_DOC_ID = '29559327337058420';
+const MESSAGE_LIST_OPERATION = 'IGDMessageListOffMsysQuery';
+const MESSAGE_LIST_DOC_ID = '40893411933605817';
 
 /** Quick first paint: Instagram's own initial page size. */
 export const INITIAL_PAGE_COUNT = 20;
@@ -27,16 +33,16 @@ export const MAX_GRAPHQL_PAGE_COUNT = 25000;
 export function computeHasMoreHistory(
   rawEdgeCount: number,
   requestedPageCount: number,
-  hasPreviousPage?: boolean
+  hasMoreOlder?: boolean
 ): { hasOlder: boolean; nextPageCount: number | null } {
-  if (hasPreviousPage === false) {
+  if (hasMoreOlder === false) {
     return { hasOlder: false, nextPageCount: null };
   }
-  const hitLimit = hasPreviousPage === true || rawEdgeCount >= requestedPageCount;
+  const hitLimit = hasMoreOlder === true || rawEdgeCount >= requestedPageCount;
   if (hitLimit && requestedPageCount < MAX_GRAPHQL_PAGE_COUNT) {
     const nextPageCount = Math.min(
       MAX_GRAPHQL_PAGE_COUNT,
-      Math.max(requestedPageCount * 3, FULL_HISTORY_PAGE_COUNT * 2)
+      Math.max(requestedPageCount * 3, FULL_HISTORY_PAGE_COUNT * 3)
     );
     return { hasOlder: true, nextPageCount };
   }
@@ -62,7 +68,89 @@ interface GraphQLBridge {
     requestsJson: string,
     cookieHeader: string
   ) => void;
+  fetchInstagramApiBatchAsync?: (
+    reqId: string,
+    pathsJson: string,
+    cookieHeader: string
+  ) => void;
   getInstagramViewer?: (cookieHeader: string) => string;
+  logDiag?: (message: string) => void;
+}
+
+export async function callGraphQLAsync(
+  operation: string,
+  docId: string,
+  variables: Record<string, unknown>,
+  cookieHeader: string,
+  timeoutMs: number = 45_000
+): Promise<{ status: number; json: any | null; raw: string }> {
+  const b = bridge();
+  if (b?.fetchInstagramGraphQLAsync) {
+    const raw = await invokeBridgeAsync(
+      (reqId) =>
+        b.fetchInstagramGraphQLAsync!(
+          reqId,
+          operation,
+          docId,
+          JSON.stringify(variables),
+          cookieHeader
+        ),
+      timeoutMs
+    );
+    try {
+      const outer = JSON.parse(raw || '{}');
+      const body = String(outer.body || '');
+      let parsed: any = null;
+      try {
+        parsed = body ? JSON.parse(body) : null;
+      } catch {
+        parsed = null;
+      }
+      return { status: Number(outer.status || 0), json: parsed, raw: body };
+    } catch {
+      return { status: 0, json: null, raw: '' };
+    }
+  }
+  return callGraphQL(operation, docId, variables, cookieHeader);
+}
+
+export async function callApiBatchAsync(
+  paths: string[],
+  cookieHeader: string,
+  timeoutMs: number = 35_000
+): Promise<Array<{ status: number; json: any | null; body: string } | null>> {
+  const b = bridge() as (GraphQLBridge & {
+    fetchInstagramApiBatch?: (pathsJson: string, cookieHeader: string) => string;
+  }) | undefined;
+  const payload = JSON.stringify(paths);
+  let raw = '';
+  if (b?.fetchInstagramApiBatchAsync) {
+    raw = await invokeBridgeAsync(
+      (reqId) => b.fetchInstagramApiBatchAsync!(reqId, payload, cookieHeader),
+      timeoutMs
+    );
+  } else if (b?.fetchInstagramApiBatch) {
+    raw = b.fetchInstagramApiBatch(payload, cookieHeader);
+  } else {
+    return paths.map(() => null);
+  }
+  try {
+    const outer = JSON.parse(raw || '{}');
+    const results: any[] = Array.isArray(outer?.results) ? outer.results : [];
+    return paths.map((_, i) => {
+      const entry = results[i];
+      if (!entry?.body) return entry ? { status: Number(entry.status || 0), json: null, body: '' } : null;
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(entry.body);
+      } catch {
+        parsed = null;
+      }
+      return { status: Number(entry.status || 0), json: parsed, body: String(entry.body || '') };
+    });
+  } catch {
+    return paths.map(() => null);
+  }
 }
 
 const pendingAsyncCalls = new Map<string, (payload: string) => void>();
@@ -160,6 +248,7 @@ function graphqlErrorMessage(res: { status: number; json: any | null; raw: strin
 
 export interface GraphQLThread {
   fbid: string;
+  slideId?: string;
   title: string;
   isGroup: boolean;
   users: any[];
@@ -170,19 +259,27 @@ function toThread(node: any): GraphQLThread | null {
   if (!t) return null;
   const fbid = String(t.thread_fbid || t.id || '');
   if (!fbid) return null;
+  const slideId = String(node?.id || t.id || fbid);
   return {
     fbid,
+    slideId,
     title: String(t.thread_title || ''),
     isGroup: Boolean(t.is_group) || (Array.isArray(t.users) && t.users.length > 1),
     users: Array.isArray(t.users) ? t.users : [],
   };
 }
 
-function senderPkMap(thread: any): Map<string, string> {
+function senderPkMap(thread: any, extraMap?: Map<string, string> | Record<string, string>): Map<string, string> {
   const map = new Map<string, string>();
+  if (extraMap) {
+    const entries = extraMap instanceof Map ? Array.from(extraMap.entries()) : Object.entries(extraMap);
+    for (const [k, v] of entries) {
+      if (k && v) map.set(k, v);
+    }
+  }
   const add = (u: any) => {
     const fbid = String(u?.interop_messaging_user_fbid || u?.fbid_v2 || '');
-    const pk = String(u?.id || u?.pk || '');
+    const pk = String(u?.id || u?.pk || u?.igid || '');
     if (fbid && pk) map.set(fbid, pk);
   };
   for (const u of thread?.users || []) add(u);
@@ -190,71 +287,170 @@ function senderPkMap(thread: any): Map<string, string> {
   return map;
 }
 
+function firstXmaObject(xma: any): any | null {
+  if (!xma || typeof xma !== 'object') return null;
+  if (xma.target_url || xma.cta_action_url || xma.action_url) return xma;
+  if (Array.isArray(xma.hscrolls) && xma.hscrolls[0]) return xma.hscrolls[0];
+  return xma;
+}
+
+function isInstagramReelOrPostUrl(url: string): boolean {
+  return /instagram\.com\/(?:[^/?#]+\/)?(?:reel|reels|p|tv)\//i.test(url);
+}
+
 /** Converts a Slide message into the item shape the dossier parser understands. */
 function toLegacyItem(message: any, senderPk: string): any | null {
   const timestampMs = Number(message?.timestamp_ms || 0);
   if (!timestampMs) return null;
 
-  const base = {
-    item_id: String(message?.id || ''),
+  const reactionsRaw: any[] = Array.isArray(message?.msg_reactions)
+    ? message.msg_reactions
+    : Array.isArray(message?.reactions)
+    ? message.reactions
+    : [];
+  const emojiReactions = reactionsRaw
+    .map((r) => String(r?.reaction || r?.emoji || ''))
+    .filter(Boolean)
+    .map((emoji) => ({ emoji }));
+
+  const base: Record<string, unknown> = {
+    item_id: String(message?.id || message?.message_id || ''),
     user_id: senderPk,
     timestamp: timestampMs,
+    ...(emojiReactions.length > 0 ? { reactions: { emojis: emojiReactions } } : {}),
   };
 
   const contentType = String(message?.content_type || '');
+  const xma = firstXmaObject(message?.content?.xma);
+  const xmaUrl = String(xma?.target_url || xma?.cta_action_url || xma?.action_url || '');
 
-  if (contentType === 'MESSAGE_INLINE_SHARE') {
-    const xma = message?.content?.xma;
-    const targetUrl = String(xma?.target_url || '');
-    if (!targetUrl) return null;
+  if (
+    xma &&
+    xmaUrl &&
+    (contentType === 'MESSAGE_INLINE_SHARE' ||
+      /REEL|CLIP|MEDIA_SHARE|XMA/i.test(contentType) ||
+      isInstagramReelOrPostUrl(xmaUrl))
+  ) {
     return {
       ...base,
       item_type: 'xma_media_share',
       xma_media_share: [
         {
-          target_url: targetUrl,
-          header_title_text: String(xma?.header_title_text || ''),
-          preview_image: { url: String(xma?.preview_image?.url || '') },
+          target_url: xmaUrl,
+          header_title_text: String(xma?.header_title_text || xma?.xmaHeaderTitle || ''),
+          caption_body_text: String(xma?.caption_body_text || xma?.title_text || xma?.xmaTitle || ''),
+          preview_image: {
+            url: String(xma?.preview_image?.url || xma?.preview_cdn_url || xma?.preview_url || ''),
+          },
         },
       ],
     };
   }
 
-  if (contentType === 'TEXT') {
+  if (contentType === 'TEXT' || message?.text_body || message?.content?.text_body) {
     const text = String(message?.text_body || message?.content?.text_body || '');
     if (!text) return null;
+    const inlineReel = text.match(/https?:\/\/(?:www\.)?instagram\.com\/(?:reel|reels)\/[A-Za-z0-9_-]+/i);
+    if (inlineReel) {
+      return {
+        ...base,
+        item_type: 'xma_media_share',
+        text,
+        xma_media_share: [
+          {
+            target_url: inlineReel[0],
+            header_title_text: '',
+            caption_body_text: text,
+            preview_image: { url: '' },
+          },
+        ],
+      };
+    }
     return { ...base, item_type: 'text', text };
   }
 
   return null;
 }
 
-export function threadItemsFromDetail(detailJson: any): {
+export function threadItemsFromDetail(
+  detailJson: any,
+  defaultViewerPk = '',
+  extraFbidMap?: Map<string, string> | Record<string, string>
+): {
   items: any[];
   viewerPk: string;
   rawEdgeCount: number;
   hasPreviousPage: boolean | undefined;
+  hasNextPage: boolean | undefined;
+  endCursor: string | null;
+  slideThreadId: string;
+  fbidToPk: Record<string, string>;
+  skippedTypes?: string[];
 } {
-  const thread = detailJson?.data?.get_slide_thread_nullable?.as_ig_direct_thread;
-  if (!thread) return { items: [], viewerPk: '', rawEdgeCount: 0, hasPreviousPage: undefined };
-  const pkByFbid = senderPkMap(thread);
-  const viewerPk = String(thread?.viewer?.id || thread?.viewer_id || '');
+  const fetchNode = detailJson?.data?.fetch__SlideThread;
+  const legacyNode = detailJson?.data?.get_slide_thread_nullable;
+  const rootThread = fetchNode?.as_ig_direct_thread ? fetchNode : legacyNode;
+  const thread = rootThread?.as_ig_direct_thread;
+  if (!thread) {
+    return {
+      items: [],
+      viewerPk: defaultViewerPk,
+      rawEdgeCount: 0,
+      hasPreviousPage: undefined,
+      hasNextPage: undefined,
+      endCursor: null,
+      slideThreadId: '',
+      fbidToPk: {},
+      skippedTypes: [],
+    };
+  }
+  const pkByFbid = senderPkMap(thread, extraFbidMap);
+  const viewerPk = String(thread?.viewer?.id || thread?.viewer_id || defaultViewerPk || '');
+  const slideThreadId = String(rootThread?.id || thread?.id || '');
   const edges: any[] = Array.isArray(thread?.slide_messages?.edges) ? thread.slide_messages.edges : [];
-  const rawHasPrev = thread?.slide_messages?.page_info?.has_previous_page;
+  const pageInfo = thread?.slide_messages?.page_info || {};
+  const rawHasPrev = pageInfo?.has_previous_page;
+  const rawHasNext = pageInfo?.has_next_page;
   const hasPreviousPage = typeof rawHasPrev === 'boolean' ? rawHasPrev : undefined;
+  const hasNextPage = typeof rawHasNext === 'boolean' ? rawHasNext : undefined;
+  const endCursor = typeof pageInfo?.end_cursor === 'string' && pageInfo.end_cursor ? pageInfo.end_cursor : null;
   const items: any[] = [];
   const seen = new Set<string>();
+  const skippedSet = new Set<string>();
   for (const edge of edges) {
     const message = edge?.node;
     if (!message) continue;
-    const id = String(message.id || '');
+    const id = String(message.id || message.message_id || '');
     if (id && seen.has(id)) continue;
     if (id) seen.add(id);
-    const senderPk = pkByFbid.get(String(message.sender_fbid || '')) || '';
+    const fbid = String(message.sender_fbid || '');
+    const explicitIgid = String(
+      message.sender_igid || message.user_dict?.pk || message.user_dict?.igid || message.sender?.igid || ''
+    );
+    if (fbid && explicitIgid && !pkByFbid.has(fbid)) {
+      pkByFbid.set(fbid, explicitIgid);
+    }
+    const senderPk = explicitIgid || pkByFbid.get(fbid) || fbid;
     const item = toLegacyItem(message, senderPk);
-    if (item) items.push(item);
+    if (item) {
+      items.push(item);
+    } else if (skippedSet.size < 8) {
+      const ct = String(message.content_type || 'UNKNOWN');
+      const xmaType = String(message?.content?.xma?.__typename || '');
+      skippedSet.add(xmaType ? `${ct}:${xmaType}` : ct);
+    }
   }
-  return { items, viewerPk, rawEdgeCount: edges.length, hasPreviousPage };
+  return {
+    items,
+    viewerPk,
+    rawEdgeCount: edges.length,
+    hasPreviousPage,
+    hasNextPage,
+    endCursor,
+    slideThreadId,
+    fbidToPk: Object.fromEntries(pkByFbid.entries()),
+    skippedTypes: Array.from(skippedSet),
+  };
 }
 
 function threadVariables(fbid: string, pageCount = 20): Record<string, unknown> {
@@ -284,7 +480,7 @@ export function androidGraphQLThreadItems(
   const { hasOlder, nextPageCount } = computeHasMoreHistory(
     detail.rawEdgeCount,
     pageCount,
-    detail.hasPreviousPage
+    detail.hasNextPage ?? detail.hasPreviousPage
   );
   return {
     items: detail.items,
@@ -295,131 +491,192 @@ export function androidGraphQLThreadItems(
   };
 }
 
-export async function androidGraphQLThreadItemsAsync(
-  cookieHeader: string,
-  threadFbid: string,
-  pageCount = 20
-): Promise<{
+export interface ThreadItemsBatchResult {
   items: any[];
   viewerPk: string;
   rawEdgeCount: number;
   hasOlder: boolean;
   nextPageCount: number | null;
-} | null> {
+  endCursor: string | null;
+  slideThreadId: string;
+  fbidToPk: Record<string, string>;
+}
+
+export async function androidGraphQLThreadItemsAsync(
+  cookieHeader: string,
+  threadFbid: string,
+  pageCount = 20
+): Promise<ThreadItemsBatchResult | null> {
   const b = bridge();
   if (b?.fetchInstagramGraphQLAsync) {
     const vars = JSON.stringify(threadVariables(threadFbid, pageCount));
-    const raw = await invokeBridgeAsync((reqId) =>
-      b.fetchInstagramGraphQLAsync!(reqId, THREAD_OPERATION, THREAD_DOC_ID, vars, cookieHeader)
-    );
-    try {
-      const outer = JSON.parse(raw || '{}');
-      const parsed = outer.body ? JSON.parse(outer.body) : null;
-      if (parsed?.data) {
-        const detail = threadItemsFromDetail(parsed);
-        const { hasOlder, nextPageCount } = computeHasMoreHistory(
-          detail.rawEdgeCount,
-          pageCount,
-          detail.hasPreviousPage
-        );
-        return {
-          items: detail.items,
-          viewerPk: detail.viewerPk,
-          rawEdgeCount: detail.rawEdgeCount,
-          hasOlder,
-          nextPageCount,
-        };
+    const timeoutMs = pageCount >= 4000 ? 75_000 : pageCount >= 1000 ? 60_000 : 35_000;
+    for (const docId of [THREAD_DOC_ID, THREAD_FALLBACK_DOC_ID]) {
+      const raw = await invokeBridgeAsync(
+        (reqId) =>
+          b.fetchInstagramGraphQLAsync!(reqId, THREAD_OPERATION, docId, vars, cookieHeader),
+        timeoutMs
+      );
+      try {
+        const outer = JSON.parse(raw || '{}');
+        if (typeof outer.status === 'number' && outer.status >= 500) {
+          break;
+        }
+        const parsed = outer.body ? JSON.parse(outer.body) : null;
+        if (parsed?.data?.get_slide_thread_nullable || parsed?.data?.fetch__SlideThread) {
+          const detail = threadItemsFromDetail(parsed);
+          const hasErrors = Array.isArray(parsed?.errors) && parsed.errors.length > 0;
+          if (hasErrors && detail.rawEdgeCount === 0) {
+            continue;
+          }
+          const { hasOlder: computedOlder, nextPageCount } = computeHasMoreHistory(
+            detail.rawEdgeCount,
+            pageCount,
+            detail.hasNextPage ?? detail.hasPreviousPage
+          );
+          const hasOlder = hasErrors
+            ? true
+            : detail.rawEdgeCount >= pageCount
+            ? true
+            : detail.endCursor
+            ? Boolean(detail.hasNextPage ?? computedOlder)
+            : computedOlder;
+          if (pageCount >= 500) {
+            const oldestTs = detail.items.length
+              ? new Date(Number(detail.items[detail.items.length - 1]?.timestamp || 0))
+                  .toISOString()
+                  .slice(0, 10)
+              : '-';
+            const diag = `[RW] detail=${threadFbid} req=${pageCount} edges=${detail.rawEdgeCount} items=${detail.items.length} hasNext=${detail.hasNextPage} hasPrev=${detail.hasPreviousPage} endCur=${Boolean(detail.endCursor)} oldest=${oldestTs} skipped=${(detail.skippedTypes || []).join(',')}`;
+            console.warn(diag);
+            b?.logDiag?.(diag);
+          }
+          return {
+            items: detail.items,
+            viewerPk: detail.viewerPk,
+            rawEdgeCount: detail.rawEdgeCount,
+            hasOlder,
+            nextPageCount,
+            endCursor: detail.endCursor,
+            slideThreadId: detail.slideThreadId,
+            fbidToPk: detail.fbidToPk,
+          };
+        }
+      } catch {
+        // try fallback docId
       }
-    } catch {
-      return null;
     }
     return null;
   }
-  return androidGraphQLThreadItems(cookieHeader, threadFbid, pageCount);
+  const sync = androidGraphQLThreadItems(cookieHeader, threadFbid, pageCount);
+  return sync ? { ...sync, endCursor: null, slideThreadId: threadFbid, fbidToPk: {} } : null;
 }
 
-/** Fetches every thread detail through one parallel native batch without blocking the JS thread. */
-async function fetchThreadDetailsAsync(
+/**
+ * Fetches one page of older messages using Instagram's forward connection cursor
+ * (`IGDMessageListOffMsysQuery`), avoiding the ~2k-3k message ceiling of initial
+ * `IGDThreadDetailQuery` calls.
+ */
+export async function androidGraphQLMessagePageAsync(
   cookieHeader: string,
-  threads: GraphQLThread[],
-  pageCount: number
-): Promise<(any | null)[]> {
-  const b = bridge() as
-    | (GraphQLBridge & { fetchInstagramGraphQLBatch?: (requestsJson: string, cookieHeader: string) => string })
-    | undefined;
-  const payload = JSON.stringify(
-    threads.map((t) => ({
-      op: THREAD_OPERATION,
-      docId: THREAD_DOC_ID,
-      variables: threadVariables(t.fbid, pageCount),
-    }))
+  slideThreadId: string,
+  afterCursor: string | null = null,
+  pageSize = 300,
+  defaultViewerPk = '',
+  fallbackThreadFbid?: string,
+  knownFbidToPk?: Record<string, string>
+): Promise<ThreadItemsBatchResult | null> {
+  const candidates = Array.from(
+    new Set([slideThreadId, fallbackThreadFbid || ''].filter(Boolean))
   );
-
-  if (b?.fetchInstagramGraphQLBatchAsync) {
-    try {
-      const rawStr = await invokeBridgeAsync((reqId) =>
-        b.fetchInstagramGraphQLBatchAsync!(reqId, payload, cookieHeader)
-      );
-      const raw = JSON.parse(rawStr || '{}');
-      const results: any[] = Array.isArray(raw?.results) ? raw.results : [];
-      if (results.length === threads.length) {
-        return results.map((r) => {
-          try {
-            return r?.body ? JSON.parse(r.body) : null;
-          } catch {
-            return null;
-          }
-        });
-      }
-    } catch {
-      // fall through
+  for (const id of candidates) {
+    const vars = {
+      after: afterCursor || null,
+      before: null,
+      first: pageSize,
+      id,
+      last: null,
+      newer_than_message_id: null,
+      older_than_message_id: null,
+      __relay_internal__pv__IGDInitialMessagePageCountrelayprovider: pageSize,
+      __relay_internal__pv__IGDStoryReplyGroupingEnabledrelayprovider: false,
+    };
+    let res = await callGraphQLAsync(MESSAGE_LIST_OPERATION, MESSAGE_LIST_DOC_ID, vars, cookieHeader);
+    let hasThread = Boolean(res.json?.data?.fetch__SlideThread?.as_ig_direct_thread);
+    let hasErrors =
+      !res.json ||
+      res.status === 0 ||
+      res.status >= 400 ||
+      (Array.isArray(res.json?.errors) && res.json.errors.length > 0);
+    if (!hasThread || hasErrors) {
+      await new Promise((r) => setTimeout(r, 600));
+      res = await callGraphQLAsync(MESSAGE_LIST_OPERATION, MESSAGE_LIST_DOC_ID, vars, cookieHeader);
+      hasThread = Boolean(res.json?.data?.fetch__SlideThread?.as_ig_direct_thread);
+      hasErrors =
+        !res.json ||
+        res.status === 0 ||
+        res.status >= 400 ||
+        (Array.isArray(res.json?.errors) && res.json.errors.length > 0);
     }
+    if (!hasThread) continue;
+    const detail = threadItemsFromDetail(res.json, defaultViewerPk, knownFbidToPk);
+    if (hasErrors && detail.rawEdgeCount === 0) {
+      continue;
+    }
+    const moreFlag =
+      detail.hasNextPage === true ||
+      (detail.hasNextPage === undefined &&
+        Boolean(detail.endCursor) &&
+        detail.endCursor !== afterCursor &&
+        detail.rawEdgeCount > 0);
+    const hasNext = Boolean(
+      (hasErrors && detail.endCursor) ||
+        (moreFlag &&
+          detail.endCursor &&
+          detail.endCursor !== afterCursor &&
+          detail.rawEdgeCount > 0)
+    );
+    const oldestTs = detail.items.length
+      ? new Date(Number(detail.items[detail.items.length - 1]?.timestamp || 0))
+          .toISOString()
+          .slice(0, 10)
+      : '-';
+    const pageDiag = `[RW] msgPage=${id} edges=${detail.rawEdgeCount} items=${detail.items.length} hasNext=${detail.hasNextPage} endCur=${Boolean(detail.endCursor)} oldest=${oldestTs} skipped=${(detail.skippedTypes || []).join(',')}`;
+    console.warn(pageDiag);
+    bridge()?.logDiag?.(pageDiag);
+    return {
+      items: detail.items,
+      viewerPk: detail.viewerPk,
+      rawEdgeCount: detail.rawEdgeCount,
+      hasOlder: hasNext,
+      nextPageCount: null,
+      endCursor: detail.endCursor,
+      slideThreadId: detail.slideThreadId || id,
+      fbidToPk: detail.fbidToPk,
+    };
   }
-  return fetchThreadDetails(cookieHeader, threads, pageCount);
+  if (!afterCursor && fallbackThreadFbid) {
+    return androidGraphQLThreadItemsAsync(cookieHeader, fallbackThreadFbid, pageSize);
+  }
+  return null;
 }
 
-/** Fetches every thread detail through one parallel native batch. */
-function fetchThreadDetails(
-  cookieHeader: string,
-  threads: GraphQLThread[],
-  pageCount: number
-): (any | null)[] {
-  const b = (window as any).AndroidReelWrapped as
-    | { fetchInstagramGraphQLBatch?: (requestsJson: string, cookieHeader: string) => string }
-    | undefined;
-  if (b?.fetchInstagramGraphQLBatch) {
-    try {
-      const payload = JSON.stringify(
-        threads.map((t) => ({
-          op: THREAD_OPERATION,
-          docId: THREAD_DOC_ID,
-          variables: threadVariables(t.fbid, pageCount),
-        }))
-      );
-      const raw = JSON.parse(b.fetchInstagramGraphQLBatch(payload, cookieHeader));
-      const results: any[] = Array.isArray(raw?.results) ? raw.results : [];
-      if (results.length === threads.length) {
-        return results.map((r) => {
-          try {
-            return r?.body ? JSON.parse(r.body) : null;
-          } catch {
-            return null;
-          }
-        });
-      }
-    } catch {
-      // fall through to per-thread calls
+function findThreadsFolderConnection(root: any): { edges: any[]; page_info?: any } | null {
+  if (!root || typeof root !== 'object') return null;
+  if (root.threads_by_folder && Array.isArray(root.threads_by_folder.edges)) {
+    return root.threads_by_folder;
+  }
+  if (Array.isArray(root.edges) && root.page_info) {
+    return root;
+  }
+  for (const key of Object.keys(root)) {
+    const val = root[key];
+    if (val && typeof val === 'object') {
+      const found = findThreadsFolderConnection(val);
+      if (found) return found;
     }
   }
-  return threads.map((t) => {
-    const res = callGraphQL(
-      THREAD_OPERATION,
-      THREAD_DOC_ID,
-      threadVariables(t.fbid, pageCount),
-      cookieHeader
-    );
-    return res.json;
-  });
+  return null;
 }
 
 function deviceIdFromCookie(cookieHeader: string): string {
@@ -440,13 +697,35 @@ async function friendsFromThreads(
   viewerPk: string,
   username: string
 ): Promise<{ username: string; friends: FriendDossier[] }> {
+  const metaByThread = new Map<string, { slideThreadId?: string }>();
+  for (const t of withItems) {
+    if (t?.thread_id) {
+      metaByThread.set(String(t.thread_id), { slideThreadId: t.slide_thread_id });
+    }
+  }
   const built = await buildFriendsFromDirectInbox(
     { viewer: { pk: viewerPk, username }, inbox: { threads: withItems } },
     viewerPk,
     0,
     async () => ({ status: 0, json: null })
   );
+  for (const friend of built.friends) {
+    const meta = friend.threadId ? metaByThread.get(friend.threadId) : undefined;
+    if (meta?.slideThreadId) friend.slideThreadId = meta.slideThreadId;
+    friend.historyCursorVer = 2;
+  }
   return { username: built.username, friends: built.friends };
+}
+
+export interface ThreadArchiveBatch {
+  threadId: string;
+  slideThreadId: string;
+  viewerPk: string;
+  endCursor: string | null;
+  hasOlder: boolean;
+  fbidToPk: Record<string, string>;
+  users: Array<{ pk: string; username: string; full_name: string; profile_pic_url: string }>;
+  items: any[];
 }
 
 export interface GraphQLScanResult {
@@ -466,32 +745,35 @@ export async function buildFriendsFromGraphQL(
   onProgress?: (count: number, name: string) => void,
   options?: {
     pageCount?: number;
-    /** Called after each batch so the UI can show totals climbing. */
+    /** Called immediately after each chat completes so totals and rows update live. */
     onPartial?: (friends: FriendDossier[]) => void;
+    /** Called with compact raw items per thread so incremental scans merge new + archived DMs. */
+    onThreadArchive?: (
+      entry: ThreadArchiveBatch
+    ) => Promise<{ items: any[]; oldestCursor: string | null; hasOlder: boolean } | void> | void;
     /** Index of the first inbox thread this pass should read. */
     threadOffset?: number;
     /** How many threads this pass reads (the manual "load more" batch size). */
     threadLimit?: number;
   }
 ): Promise<GraphQLScanResult | { ok: false; message: string }> {
-  const inboxRes = callGraphQL(
-    INBOX_OPERATION,
-    INBOX_DOC_ID,
-    {
-      device_id_for_iris_subscription: deviceIdFromCookie(cookieHeader),
-      __relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider: false,
-      __relay_internal__pv__IGDPinnedThreadsRenderEnabledGKrelayprovider: true,
-      __relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider: 5,
-      __relay_internal__pv__PolarisAIGMAccountLabelEnabledrelayprovider: false,
-      __relay_internal__pv__IGDThreadListActionsEnabledGKrelayprovider: true,
-    },
-    cookieHeader
-  );
+  const inboxVars = {
+    device_id_for_iris_subscription: deviceIdFromCookie(cookieHeader),
+    __relay_internal__pv__IGDIsProfessionalAccountGKrelayprovider: false,
+    __relay_internal__pv__IGDPinnedThreadsRenderEnabledGKrelayprovider: true,
+    __relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider: 5,
+    __relay_internal__pv__PolarisAIGMAccountLabelEnabledrelayprovider: false,
+    __relay_internal__pv__IGDThreadListActionsEnabledGKrelayprovider: true,
+  };
+  let inboxRes = await callGraphQLAsync(INBOX_OPERATION, INBOX_DOC_ID, inboxVars, cookieHeader);
+  if (!inboxRes.json?.data?.get_slide_mailbox_for_iris_subscription) {
+    inboxRes = await callGraphQLAsync(INBOX_OPERATION, INBOX_FALLBACK_DOC_ID, inboxVars, cookieHeader);
+  }
 
   const mailbox = inboxRes.json?.data?.get_slide_mailbox_for_iris_subscription;
-  const edges: any[] = Array.isArray(mailbox?.threads_by_folder?.edges)
-    ? mailbox.threads_by_folder.edges
-    : [];
+  const mailboxId = String(mailbox?.id || '');
+  const initialFolder = mailbox?.threads_by_folder;
+  const initialEdges: any[] = Array.isArray(initialFolder?.edges) ? initialFolder.edges : [];
 
   if (!mailbox) {
     return {
@@ -500,73 +782,157 @@ export async function buildFriendsFromGraphQL(
     };
   }
 
-  const allThreads = edges
-    .map((edge) => toThread(edge?.node))
-    .filter((t): t is GraphQLThread => Boolean(t));
+  const allThreads: GraphQLThread[] = [];
+  const seenFbids = new Set<string>();
+  const appendEdges = (edgesToAdd: any[]) => {
+    for (const edge of edgesToAdd) {
+      const t = toThread(edge?.node);
+      if (t && !seenFbids.has(t.fbid)) {
+        seenFbids.add(t.fbid);
+        allThreads.push(t);
+      }
+    }
+  };
+  appendEdges(initialEdges);
 
-  // Instagram hands back the whole inbox list, but decoding every thread's full
-  // history at once is slow, so each pass reads one slice. The offset lets the
-  // leaderboard keep pulling the next slice on demand until the inbox ends.
-  const totalThreads = allThreads.length;
   const threadOffset = Math.max(0, Math.floor(options?.threadOffset ?? 0));
   const threadLimit = Math.max(1, Math.floor(options?.threadLimit ?? 15));
-  const threads = allThreads.slice(threadOffset, threadOffset + threadLimit);
-  const nextOffset = threadOffset + threads.length;
-  const hasMoreThreads = nextOffset < totalThreads;
+  const neededCount = threadOffset + threadLimit;
 
-  // Each thread detail carries the reel links the inbox summary omits, and the
-  // dashboard needs them for every thread. Threads are fetched in small chunks so
-  // a deep scan can hand partial results to the UI as it goes.
+  let inboxCursor = String(initialFolder?.page_info?.end_cursor || '');
+  let mailboxHasNext = Boolean(initialFolder?.page_info?.has_next_page && inboxCursor);
+  let safetyPages = 0;
+
+  while (allThreads.length < neededCount && mailboxHasNext && mailboxId && safetyPages < 80) {
+    safetyPages += 1;
+    const pageVars = {
+      count: 15,
+      cursor: inboxCursor,
+      folder: 'INBOX',
+      newer_than_timestamp_ms: null,
+      id: mailboxId,
+      __relay_internal__pv__IGDPinnedThreadsRenderEnabledGKrelayprovider: true,
+      __relay_internal__pv__IGDMaxUnreadMessagesCountrelayprovider: 5,
+      __relay_internal__pv__IGDThreadListActionsEnabledGKrelayprovider: true,
+    };
+    let pageRes = await callGraphQLAsync(INBOX_PAGE_OPERATION, INBOX_PAGE_DOC_ID, pageVars, cookieHeader);
+    let conn = findThreadsFolderConnection(pageRes.json?.data);
+    let pageErr =
+      !pageRes.json ||
+      pageRes.status === 0 ||
+      pageRes.status >= 400 ||
+      (Array.isArray(pageRes.json?.errors) && pageRes.json.errors.length > 0);
+    if (!conn || pageErr) {
+      await new Promise((r) => setTimeout(r, 700));
+      pageRes = await callGraphQLAsync(INBOX_PAGE_OPERATION, INBOX_PAGE_DOC_ID, pageVars, cookieHeader);
+      conn = findThreadsFolderConnection(pageRes.json?.data);
+      pageErr =
+        !pageRes.json ||
+        pageRes.status === 0 ||
+        pageRes.status >= 400 ||
+        (Array.isArray(pageRes.json?.errors) && pageRes.json.errors.length > 0);
+    }
+    if (!conn || !Array.isArray(conn.edges) || conn.edges.length === 0) {
+      // Never hallucinate end-of-inbox if the pagination query errored transiently.
+      mailboxHasNext = Boolean(pageErr || !conn);
+      break;
+    }
+    const prevCount = allThreads.length;
+    appendEdges(conn.edges);
+    const nextCursor = String(conn.page_info?.end_cursor || '');
+    const nextFlag = Boolean(conn.page_info?.has_next_page);
+    if (!nextFlag || !nextCursor || nextCursor === inboxCursor || allThreads.length === prevCount) {
+      mailboxHasNext = false;
+      break;
+    }
+    inboxCursor = nextCursor;
+    mailboxHasNext = true;
+  }
+
+  const totalThreads = allThreads.length;
+  const threads = allThreads.slice(threadOffset, neededCount);
+  const nextOffset = threadOffset + threads.length;
+  const hasMoreThreads = nextOffset < totalThreads || mailboxHasNext;
+
   const pageCount = options?.pageCount ?? INITIAL_PAGE_COUNT;
   const username = viewerNameFromBridge(cookieHeader) || 'instagram_user';
   const withItems: any[] = [];
   let viewerPk = dsUserId;
-  // Small batches on purpose. Instagram throttles and eventually signs out
-  // sessions that fire wide bursts of thread queries, so this reads two at a
-  // time with a short pause between chunks instead of hammering the mailbox.
   const deep = pageCount >= FULL_HISTORY_PAGE_COUNT;
-  const chunkSize = deep ? 2 : 3;
-  const chunkPauseMs = () => (deep ? 700 : 400) + Math.floor(Math.random() * 350);
+  const concurrency = deep ? 2 : 3;
 
-  for (let start = 0; start < threads.length; start += chunkSize) {
-    const chunk = threads.slice(start, start + chunkSize);
-    const details = await fetchThreadDetailsAsync(cookieHeader, chunk, pageCount);
-    const chunkWithItems: any[] = [];
-    chunk.forEach((thread, index) => {
-      const parsed = threadItemsFromDetail(details[index] || {});
-      if (parsed.viewerPk) viewerPk = parsed.viewerPk;
-      const { hasOlder, nextPageCount } = computeHasMoreHistory(
-        parsed.rawEdgeCount,
-        pageCount,
-        parsed.hasPreviousPage
-      );
-      const name =
-        thread.title || thread.users[0]?.full_name || thread.users[0]?.username || 'thread';
+  let nextIdx = 0;
+  const runWorker = async (workerSlot: number) => {
+    while (nextIdx < threads.length) {
+      const idx = nextIdx++;
+      const thread = threads[idx];
+      if (idx > 0 || workerSlot > 0) {
+        await new Promise((r) => setTimeout(r, (deep ? 200 : 100) + Math.floor(Math.random() * 150)));
+      }
+      let parsed = await androidGraphQLThreadItemsAsync(cookieHeader, thread.fbid, pageCount);
+      if (!parsed) {
+        await new Promise((r) => setTimeout(r, 600));
+        parsed = await androidGraphQLThreadItemsAsync(
+          cookieHeader,
+          thread.fbid,
+          Math.min(pageCount, 80)
+        );
+      }
+      if (parsed?.viewerPk) viewerPk = parsed.viewerPk;
+
+      const mappedUsers = thread.users.map((u: any) => ({
+        pk: String(u?.id || u?.pk || ''),
+        username: String(u?.username || ''),
+        full_name: String(u?.full_name || ''),
+        profile_pic_url: String(u?.profile_pic_url || ''),
+      }));
+      const slideThreadId = parsed?.slideThreadId || thread.slideId || thread.fbid;
+      const effectiveHasOlder = parsed ? parsed.hasOlder : true;
+      const cursorToken = effectiveHasOlder && parsed
+        ? parsed.endCursor || (parsed.nextPageCount ? String(parsed.nextPageCount) : null)
+        : null;
+      const name = thread.title || thread.users[0]?.full_name || thread.users[0]?.username || 'thread';
       const threadEntry = {
         thread_id: thread.fbid,
+        slide_thread_id: slideThreadId,
         thread_title: thread.title,
         is_group: thread.isGroup,
-        users: thread.users.map((u: any) => ({
-          pk: String(u?.id || u?.pk || ''),
-          username: String(u?.username || ''),
-          full_name: String(u?.full_name || ''),
-          profile_pic_url: String(u?.profile_pic_url || ''),
-        })),
-        items: parsed.items,
-        oldest_cursor: hasOlder && nextPageCount ? String(nextPageCount) : null,
-        has_older: hasOlder,
+        users: mappedUsers,
+        items: parsed ? parsed.items : [],
+        oldest_cursor: cursorToken as string | null,
+        has_older: effectiveHasOlder,
       };
+      const mergedArchive = await options?.onThreadArchive?.({
+        threadId: thread.fbid,
+        slideThreadId,
+        viewerPk: parsed?.viewerPk || viewerPk,
+        endCursor: parsed?.endCursor || null,
+        hasOlder: effectiveHasOlder,
+        fbidToPk: parsed?.fbidToPk || {},
+        users: mappedUsers,
+        items: parsed ? parsed.items : [],
+      });
+      if (mergedArchive) {
+        threadEntry.items = mergedArchive.items;
+        threadEntry.oldest_cursor = mergedArchive.oldestCursor;
+        threadEntry.has_older = mergedArchive.hasOlder;
+      }
       withItems.push(threadEntry);
-      chunkWithItems.push(threadEntry);
       onProgress?.(withItems.length, String(name));
-    });
-    if (options?.onPartial && chunkWithItems.length > 0) {
-      options.onPartial((await friendsFromThreads(chunkWithItems, viewerPk, username)).friends);
+      if (options?.onPartial) {
+        const single = await friendsFromThreads([threadEntry], viewerPk, username);
+        if (single.friends.length > 0) {
+          options.onPartial(single.friends);
+        }
+      }
     }
-    if (start + chunkSize < threads.length) {
-      await new Promise((resolve) => setTimeout(resolve, chunkPauseMs()));
-    }
-  }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, Math.max(1, threads.length)) }, (_, slot) =>
+      runWorker(slot)
+    )
+  );
 
   const built = await friendsFromThreads(withItems, viewerPk, username);
 

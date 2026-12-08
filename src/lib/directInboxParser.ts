@@ -77,11 +77,19 @@ export function extractDirectItemData(item: any) {
   };
 }
 
+export function friendNeedsDeepScan(friend: FriendDossier): boolean {
+  if (!friend.threadId) return false;
+  if (friend.hasOlder) return true;
+  // Legacy scans before cursor v2 could stop early without verifying true end of history.
+  return friend.historyCursorVer !== 2 && !friend.scanComplete && friend.messagesScanned >= 15;
+}
+
 export async function buildFriendsFromDirectInbox(
   inboxJson: any,
   dsUserIdFallback: string,
   maxPages: number,
-  fetchJson: (apiPathAndQuery: string) => Promise<{ status: number; json: any | null }>
+  fetchJson: (apiPathAndQuery: string) => Promise<{ status: number; json: any | null }>,
+  onProgress?: (count: number, name: string) => void
 ): Promise<{ username: string; friends: FriendDossier[] }> {
   const viewerPk = String(inboxJson.viewer?.pk || dsUserIdFallback || '');
   const viewerUsername = String(inboxJson.viewer?.username || 'instagram_user');
@@ -318,6 +326,7 @@ export async function buildFriendsFromDirectInbox(
       hasOlder,
       scanComplete: !hasOlder,
     });
+    onProgress?.(friends.length, friendName);
   }
 
   friends.sort((a, b) => b.totalReels - a.totalReels || b.messagesScanned - a.messagesScanned);

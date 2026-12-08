@@ -22,3 +22,13 @@
 .brand-gradient {
   background: linear-gradient(135deg, #be185d 0%, #e11d48 52%, #ea580c 100%);
 }
+
+/* Android 15+ draws the WebView edge-to-edge, so the sticky header and the
+   bottom tab bar must pad themselves past the system bars. */
+.app-safe-top {
+  padding-top: calc(0.75rem + env(safe-area-inset-top, 0px));
+}
+
+.app-safe-bottom {
+  padding-bottom: calc(0.375rem + env(safe-area-inset-bottom, 0px));
+}

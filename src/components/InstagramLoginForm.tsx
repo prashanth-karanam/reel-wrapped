@@ -10,12 +10,17 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { FriendDossier } from '../types/reel';
-import { androidStartOfficialLogin, isAndroidApp } from '../lib/androidBridge';
+import { androidAwaitOfficialLogin, androidScanSession, isAndroidApp } from '../lib/androidBridge';
 
 export interface InstagramAuthSuccessPayload {
   username: string;
   friends: FriendDossier[];
   sessionCookie: string;
+  /** Signed-in user's avatar, so the header can show a real profile picture. */
+  viewerAvatar?: string;
+  totalThreads?: number;
+  nextOffset?: number;
+  hasMoreThreads?: boolean;
 }
 
 interface InstagramLoginFormProps {
@@ -69,6 +74,8 @@ export function InstagramLoginForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [androidScanning, setAndroidScanning] = useState(false);
+  const [androidScanCount, setAndroidScanCount] = useState(0);
 
   const activeSessionIdRef = useRef<string | null>(null);
   const onSuccessRef = useRef(onSuccess);
@@ -166,15 +173,39 @@ export function InstagramLoginForm({
     setIsSubmitting(true);
     try {
       if (isAndroidApp()) {
-        const result = await androidStartOfficialLogin();
-        if (result.status === 'ok') {
+        // Resolve as soon as the native dialog closes so the app is visible again
+        // immediately; the inbox scan runs here with its own visible state.
+        const result = await androidAwaitOfficialLogin();
+        if (result.status !== 'ok' || !result.sessionCookie) {
+          if (result.status !== 'cancelled') {
+            setErrorMsg(result.message || 'Could not complete Instagram sign-in.');
+          }
+          return;
+        }
+        setIsSubmitting(false);
+        setAndroidScanning(true);
+        setAndroidScanCount(0);
+        try {
+          // First inbox page only (no per-thread history paging) so the dashboard
+          // appears in about a second. Deeper history is merged in the background.
+          const scan = await androidScanSession(result.sessionCookie, 0, (count) =>
+            setAndroidScanCount(count)
+          );
+          if (!scan.ok) {
+            setErrorMsg(scan.message);
+            return;
+          }
           await onSuccessRef.current({
-            username: String(result.username || 'instagram_user'),
-            friends: Array.isArray(result.friends) ? result.friends : [],
-            sessionCookie: String(result.sessionCookie || ''),
+            username: scan.username,
+            friends: scan.friends,
+            sessionCookie: scan.sessionCookie,
+            viewerAvatar: scan.viewerAvatar,
+            totalThreads: scan.totalThreads,
+            nextOffset: scan.nextOffset,
+            hasMoreThreads: scan.hasMoreThreads,
           });
-        } else if (result.status !== 'cancelled') {
-          setErrorMsg(result.message || 'Could not complete Instagram sign-in.');
+        } finally {
+          setAndroidScanning(false);
         }
         return;
       }
@@ -441,7 +472,21 @@ export function InstagramLoginForm({
     <div className={compact ? 'space-y-3' : 'space-y-4'}>
       {step.stage === 'official' && (
         <div className="space-y-3.5">
-          {browserSession ? (
+          {androidScanning ? (
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-900">
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+                <span>
+                  {androidScanCount > 0
+                    ? `Signed in! Counting threads... ${androidScanCount} found`
+                    : 'Signed in! Opening your Inbox...'}
+                </span>
+              </div>
+              <p className="text-xs text-emerald-800 leading-relaxed">
+                Your Instagram session is saved. Taking you into the app now &mdash; thread history keeps filling in while you browse.
+              </p>
+            </div>
+          ) : browserSession ? (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-900">
                 <Loader2 className="w-4 h-4 animate-spin text-rose-600 shrink-0" />
@@ -475,7 +520,7 @@ export function InstagramLoginForm({
                   <span>Log in directly on Instagram&apos;s official page</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  Opens <code className="font-mono text-[11px] text-slate-800">instagram.com/accounts/login/</code> in a clean browser window. Log in normally (SMS codes, email, Authenticator app, or Google/Facebook work right on Instagram) and this app scans your inbox once you&apos;re in.
+                  Opens <code className="font-mono text-[11px] text-slate-800">instagram.com/accounts/login/</code> in a clean browser window. Log in normally with your Instagram username and password (SMS codes, email codes and Authenticator 2FA all work on this page). Google sign-in does not work inside apps, so use your Instagram password instead. The app scans your inbox once you&apos;re in.
                 </p>
               </div>
 
@@ -490,17 +535,19 @@ export function InstagramLoginForm({
               </button>
 
               <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorMsg(null);
-                    setInfoMsg(null);
-                    setStep({ stage: 'credentials' });
-                  }}
-                  className="hover:text-slate-800 underline cursor-pointer"
-                >
-                  Use username &amp; password form
-                </button>
+                {!isAndroidApp() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                      setStep({ stage: 'credentials' });
+                    }}
+                    className="hover:text-slate-800 underline cursor-pointer"
+                  >
+                    Use username &amp; password form
+                  </button>
+                )}
                 {onUseCookieFallback && (
                   <button
                     type="button"

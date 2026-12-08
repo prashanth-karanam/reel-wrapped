@@ -22,6 +22,7 @@ import android.view.KeyEvent;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsPromptResult;
@@ -140,6 +141,19 @@ public class MainActivity extends Activity {
 
         mainWebView.setWebChromeClient(new WebChromeClient() {
             @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                if (m != null && m.message() != null) {
+                    String msg = m.message();
+                    if (msg.contains("[RW]")
+                            || m.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                            || m.messageLevel() == ConsoleMessage.MessageLevel.WARNING) {
+                        Log.i(TAG, "JS[" + m.messageLevel() + "]: " + msg);
+                    }
+                }
+                return super.onConsoleMessage(m);
+            }
+
+            @Override
             public boolean onShowFileChooser(
                     WebView webView,
                     ValueCallback<Uri[]> callback,
@@ -206,6 +220,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        destroyFeedWebView();
+        destroyCommentsWebView();
         if (activeLoginSession != null) {
             activeLoginSession.dismissSilently();
             activeLoginSession = null;
@@ -428,7 +444,10 @@ public class MainActivity extends Activity {
         conn.setRequestProperty("X-ASBD-ID", IG_ASBD_ID);
         conn.setRequestProperty("X-IG-WWW-Claim", "0");
         conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
-        conn.setRequestProperty("Referer", "https://www.instagram.com/direct/inbox/");
+        conn.setRequestProperty("Referer", "https://www.instagram.com/");
+        conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+        conn.setRequestProperty("Sec-Fetch-Mode", "cors");
+        conn.setRequestProperty("Sec-Fetch-Site", "same-origin");
         conn.setRequestProperty("Cookie", cookies);
         if (csrf != null && !csrf.isEmpty()) {
             conn.setRequestProperty("X-CSRFToken", csrf);
@@ -446,7 +465,7 @@ public class MainActivity extends Activity {
         ApiResult(int status, String body) {
             this.status = status;
             this.body = body;
-            Log.d(TAG, "API status=" + status + " body=" + (body == null ? "" : body.substring(0, Math.min(body.length(), 160))));
+            Log.i(TAG, "API status=" + status + " body=" + (body == null ? "" : body.substring(0, Math.min(body.length(), 160))));
         }
 
         boolean isJson() {
@@ -635,12 +654,15 @@ public class MainActivity extends Activity {
             int status = conn.getResponseCode();
             InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String response = readStreamUtf8(in);
-            Log.i(TAG, "graphql " + friendlyName + " status=" + status + " len="
+            String diagLine = "graphql " + friendlyName + " status=" + status + " len="
                     + (response == null ? 0 : response.length()) + " head="
-                    + (response == null ? "" : response.substring(0, Math.min(response.length(), 120))));
+                    + (response == null ? "" : response.substring(0, Math.min(response.length(), 120)));
+            Log.i(TAG, diagLine);
+            appendDiag(diagLine);
             return response == null ? "" : response;
         } catch (Exception e) {
             Log.w(TAG, "graphql " + friendlyName + " failed: " + e);
+            appendDiag("graphql " + friendlyName + " failed: " + e);
             return null;
         } finally {
             if (conn != null) conn.disconnect();
@@ -690,6 +712,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startCommentsActivityScan() {
+            Log.i(TAG, "JS requested comments activity scan");
+            appendDiag("startCommentsActivityScan");
+            runOnUiThread(() -> openCommentsActivityScan());
+        }
+
+        @JavascriptInterface
+        public void logDiag(String message) {
+            if (message != null && !message.isEmpty()) {
+                Log.w(TAG, message);
+                appendDiag(message);
+            }
+        }
+
+        @JavascriptInterface
         public void cancelOfficialInstagramLogin() {
             runOnUiThread(() -> {
                 if (activeLoginSession != null) {
@@ -703,7 +740,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getSavedInstagramCookies() {
             try {
-                String cookies = CookieManager.getInstance().getCookie("https://www.instagram.com");
+                String cookies = readInstagramCookies();
+                Log.i(TAG, "saved cookies names=" + cookieNamesOnly(cookies));
                 if (cookies != null && cookies.contains("sessionid=")) {
                     return cookies;
                 }
@@ -814,11 +852,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String fetchInstagramApi(String apiPathAndQuery, String cookieHeader) {
             String path = apiPathAndQuery == null ? "" : apiPathAndQuery;
-            Log.d(TAG, "bridge fetch: " + path);
+            Log.i(TAG, "bridge fetch: " + path);
             while (path.startsWith("/")) path = path.substring(1);
             String cookies = cookieHeader == null ? "" : cookieHeader;
             String[] hosts = new String[]{"https://www.instagram.com/", "https://i.instagram.com/"};
-            ApiResult last = new ApiResult(500, "");
+            ApiResult last = null;
             for (String host : hosts) {
                 ApiResult r = fetchApi(host, path, cookies);
                 last = r;
@@ -831,6 +869,7 @@ public class MainActivity extends Activity {
                     break;
                 }
             }
+            if (last == null) last = new ApiResult(500, "");
             try {
                 JSONObject res = new JSONObject();
                 res.put("status", last.status);
@@ -839,6 +878,14 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "{\"status\":500,\"body\":\"\"}";
             }
+        }
+
+        @JavascriptInterface
+        public void fetchInstagramApiBatchAsync(String reqId, String pathsJson, String cookieHeader) {
+            new Thread(() -> {
+                String result = fetchInstagramApiBatch(pathsJson, cookieHeader);
+                deliverAsyncResult(reqId, result);
+            }).start();
         }
 
         /**
@@ -1288,92 +1335,67 @@ public class MainActivity extends Activity {
     // screens, and hands the post metadata back to the web app for scoring.
     // ---------------------------------------------------------------------
 
-    private Dialog feedDialog;
     private WebView feedWebView;
+    private Handler feedHandler;
     private boolean feedScanFinished;
 
+    private void destroyFeedWebView() {
+        if (feedHandler != null) {
+            feedHandler.removeCallbacksAndMessages(null);
+            feedHandler = null;
+        }
+        if (feedWebView != null) {
+            try {
+                if (feedWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) feedWebView.getParent()).removeView(feedWebView);
+                }
+                feedWebView.stopLoading();
+                feedWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            feedWebView = null;
+        }
+    }
+
     private void openFeedScanDialog() {
-        if (feedDialog != null && feedDialog.isShowing()) return;
-
-        final Dialog dialog = new Dialog(this, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
-        feedDialog = dialog;
+        if (feedWebView != null) return;
+        if (mainWebView == null || !(mainWebView.getParent() instanceof ViewGroup)) {
+            deliverFeedScan("{\"status\":\"error\",\"message\":\"Feed scanner unavailable.\"}");
+            return;
+        }
         feedScanFinished = false;
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.WHITE);
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(36, 24, 24, 24);
-        header.setBackgroundColor(Color.parseColor("#F8FAFC"));
-
-        final TextView title = new TextView(this);
-        title.setText("Reading your feed…");
-        title.setTextSize(15);
-        title.setTextColor(Color.parseColor("#0F172A"));
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button cancelBtn = new Button(this);
-        cancelBtn.setText("Cancel");
-        cancelBtn.setAllCaps(false);
-        header.addView(cancelBtn);
-
-        final WebView webView = new WebView(this);
+        final WebView webView = createSilentInstagramWebView();
+        if (webView == null) {
+            deliverFeedScan("{\"status\":\"error\",\"message\":\"Feed scanner unavailable.\"}");
+            return;
+        }
         feedWebView = webView;
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setDatabaseEnabled(true);
-        ws.setUserAgentString(cachedMobileWebUa);
-        ws.setMediaPlaybackRequiresUserGesture(true);
-        // Only text and structure matter for scoring; skipping images keeps the
-        // scroll loop fast and light on mobile data.
-        ws.setBlockNetworkImage(true);
-
-        CookieManager cm = CookieManager.getInstance();
-        cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(webView, true);
 
         webView.addJavascriptInterface(new FeedBridge(), "RWFeed");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                if (m != null && m.message() != null && m.message().contains("[FeedDOM]")) {
+                    Log.i(TAG, "FeedJS: " + m.message());
+                }
+                return super.onConsoleMessage(m);
+            }
+        });
 
         final Handler handler = new Handler(Looper.getMainLooper());
+        feedHandler = handler;
         final AtomicBoolean settled = new AtomicBoolean(false);
         final AtomicBoolean loopStarted = new AtomicBoolean(false);
         final int maxScrolls = 16;
-        final long startedAt = System.currentTimeMillis();
-
-        final FrameLayout contentFrame = new FrameLayout(this);
-        final LinearLayout overlay = new LinearLayout(this);
-        overlay.setOrientation(LinearLayout.VERTICAL);
-        overlay.setGravity(Gravity.CENTER);
-        overlay.setBackgroundColor(Color.WHITE);
-        overlay.setPadding(64, 64, 64, 64);
-
-        final TextView overlayTitle = new TextView(this);
-        overlayTitle.setText("Analyzing Your Reels Feed");
-        overlayTitle.setTextSize(18);
-        overlayTitle.setTextColor(Color.parseColor("#0F172A"));
-        overlayTitle.setGravity(Gravity.CENTER);
-        overlay.addView(overlayTitle);
-
-        final TextView overlaySub = new TextView(this);
-        overlaySub.setText("Reading your recent Reels feed in the background…");
-        overlaySub.setTextSize(13);
-        overlaySub.setTextColor(Color.parseColor("#64748B"));
-        overlaySub.setGravity(Gravity.CENTER);
-        overlaySub.setPadding(0, 16, 0, 0);
-        overlay.addView(overlaySub);
 
         final Runnable poll = new Runnable() {
             @Override
             public void run() {
-                if (settled.get() || !dialog.isShowing()) return;
+                if (settled.get() || feedWebView != webView) return;
                 webView.evaluateJavascript(
                         "(function(){ if(!window.__rwFeed) return -1; return window.__rwFeed.collect(); })()",
                         value -> {
-                            if (settled.get()) return;
+                            if (settled.get() || feedWebView != webView) return;
                             int count = -1;
                             try {
                                 count = Integer.parseInt(String.valueOf(value).replace("\"", ""));
@@ -1381,10 +1403,8 @@ public class MainActivity extends Activity {
                                 count = -1;
                             }
                             if (count < 0) return;
-                            title.setText("Scanning Reels… " + count + " found");
-                            overlaySub.setText("Collected " + count + " reels so far…");
                             webView.evaluateJavascript(
-                                    "(function(){ if(!window.__rwFeed) return; if (window.__rwFeed.loginRequired) { window.RWFeed.finish(JSON.stringify({status:'login_required'})); return; } if (window.__rwFeed.items.length >= 25 || window.__rwFeed.scrolls >= " + maxScrolls + ") { window.RWFeed.finish(JSON.stringify({status:'ok', items: window.__rwFeed.items, scrolls: window.__rwFeed.scrolls, tookMs: Date.now() - window.__rwFeed.startedAt})); } })()",
+                                    "(function(){ if(!window.__rwFeed) return; if (window.__rwFeed.loginRequired) { window.RWFeed.finish(JSON.stringify({status:'login_required'})); return; } if (window.__rwFeed.items.length >= 20 || window.__rwFeed.scrolls >= " + maxScrolls + ") { window.RWFeed.finish(JSON.stringify({status:'ok', items: window.__rwFeed.items, scrolls: window.__rwFeed.scrolls, tookMs: Date.now() - window.__rwFeed.startedAt})); } })()",
                                     null
                             );
                         }
@@ -1394,9 +1414,7 @@ public class MainActivity extends Activity {
         };
 
         final Runnable timeout = () -> {
-            if (settled.get()) return;
-            // Stop the poll loop first so the dialog can never hang open when the
-            // page never reports back (slow network, Instagram A/B markup, etc.).
+            if (settled.get() || feedWebView != webView) return;
             settled.set(true);
             handler.removeCallbacksAndMessages(null);
             webView.evaluateJavascript(
@@ -1405,28 +1423,81 @@ public class MainActivity extends Activity {
             );
         };
 
-        cancelBtn.setOnClickListener(v -> {
-            settled.set(true);
-            handler.removeCallbacksAndMessages(null);
-            dialog.dismiss();
-        });
-
-        dialog.setOnDismissListener(d -> {
-            handler.removeCallbacksAndMessages(null);
-            if (feedDialog == dialog) feedDialog = null;
-            // Free the feed page: otherwise Instagram keeps running (and holding
-            // its session) behind the app after the dialog is gone.
-            if (feedWebView != null) {
-                contentFrame.removeView(feedWebView);
-                feedWebView.destroy();
-                feedWebView = null;
+        webView.setWebViewClient(createSilentInstagramClient(new SilentPageCallbacks() {
+            @Override
+            public void onPageStarted(WebView view, String url) {
             }
-            if (!feedScanFinished) {
-                deliverFeedScan("{\"status\":\"cancelled\"}");
-            }
-        });
 
-        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                Log.i(TAG, "feed page finished url=" + url);
+                if (settled.get() || feedWebView != webView) return;
+                view.evaluateJavascript(FEED_COLLECTOR_JS, null);
+                if (loopStarted.compareAndSet(false, true)) {
+                    handler.postDelayed(poll, 700);
+                }
+            }
+
+            @Override
+            public void onMainFrameError() {
+                if (!settled.get() && feedWebView == webView) {
+                    settled.set(true);
+                    feedScanFinished = true;
+                    destroyFeedWebView();
+                    deliverFeedScan("{\"status\":\"error\",\"message\":\"Could not open Instagram. Check your connection.\"}");
+                }
+            }
+        }));
+
+        handler.postDelayed(timeout, 45000);
+        webView.loadUrl("https://www.instagram.com/reels/");
+    }
+
+    private interface SilentPageCallbacks {
+        void onPageStarted(WebView view, String url);
+        void onPageFinished(WebView view, String url);
+        void onMainFrameError();
+    }
+
+    /** Creates an off-screen INVISIBLE WebView sharing the signed-in Instagram session. */
+    private WebView createSilentInstagramWebView() {
+        ViewGroup host = mainWebView != null && mainWebView.getParent() instanceof ViewGroup
+                ? (ViewGroup) mainWebView.getParent() : null;
+        if (host == null) return null;
+
+        WebView webView = new WebView(this);
+        webView.setVisibility(android.view.View.INVISIBLE);
+        host.addView(webView, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        WebSettings ws = webView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setUserAgentString(cachedMobileWebUa);
+        ws.setMediaPlaybackRequiresUserGesture(true);
+        ws.setBlockNetworkImage(true);
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(webView, true);
+        return webView;
+    }
+
+    private WebViewClient createSilentInstagramClient(SilentPageCallbacks callbacks) {
+        return new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri != null) {
+                    String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.US);
+                    if (path.endsWith(".mp4") || path.endsWith(".m4s") || path.endsWith(".webm") || path.endsWith(".m4a")) {
+                        return new WebResourceResponse("video/mp4", null, 200, "OK", null, new ByteArrayInputStream(new byte[0]));
+                    }
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -1437,48 +1508,387 @@ public class MainActivity extends Activity {
                         && (host.equals("instagram.com") || host.endsWith(".instagram.com"))) {
                     return false;
                 }
-                // Block external/app links from hijacking the user away during feed scan.
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                callbacks.onPageStarted(view, url);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (settled.get()) return;
-                view.evaluateJavascript(FEED_COLLECTOR_JS, null);
-                // Redirects can finish several pages; only the first starts the loop.
-                if (loopStarted.compareAndSet(false, true)) {
-                    handler.postDelayed(poll, 700);
-                }
+                callbacks.onPageFinished(view, url);
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 super.onReceivedError(view, request, error);
-                if (request.isForMainFrame() && !settled.get()) {
-                    settled.set(true);
-                    // Without this the dismiss listener reports "cancelled" first and
-                    // the user never sees the real network error.
-                    feedScanFinished = true;
-                    handler.removeCallbacksAndMessages(null);
-                    dialog.dismiss();
-                    deliverFeedScan("{\"status\":\"error\",\"message\":\"Could not open Instagram. Check your connection.\"}");
+                if (request.isForMainFrame()) {
+                    callbacks.onMainFrameError();
                 }
+            }
+        };
+    }
+
+    // ---------------------------------------------------------------------
+    // Activity comments check: silently loads /your_activity/interactions/comments/
+    // in an INVISIBLE WebView and intercepts Bloks/GraphQL/DOM comment entries.
+    // ---------------------------------------------------------------------
+
+    private WebView commentsWebView;
+    private Handler commentsHandler;
+    private boolean commentsScanFinished;
+
+    private void destroyCommentsWebView() {
+        if (commentsHandler != null) {
+            commentsHandler.removeCallbacksAndMessages(null);
+            commentsHandler = null;
+        }
+        if (commentsWebView != null) {
+            try {
+                if (commentsWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) commentsWebView.getParent()).removeView(commentsWebView);
+                }
+                commentsWebView.stopLoading();
+                commentsWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            commentsWebView = null;
+        }
+    }
+
+    private void openCommentsActivityScan() {
+        if (commentsWebView != null) return;
+        final WebView webView = createSilentInstagramWebView();
+        if (webView == null) {
+            deliverCommentsScan("{\"status\":\"error\",\"message\":\"Comments scanner unavailable.\"}");
+            return;
+        }
+        commentsWebView = webView;
+        commentsScanFinished = false;
+        webView.addJavascriptInterface(new CommentsBridge(), "RWComments");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                if (m != null && m.message() != null && m.message().contains("[CommentsDOM]")) {
+                    Log.i(TAG, "CommentsJS: " + m.message());
+                    appendDiag("CommentsJS: " + m.message());
+                }
+                return super.onConsoleMessage(m);
             }
         });
 
-        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        contentFrame.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        contentFrame.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(contentFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        dialog.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        dialog.show();
-        // Overall watchdog: also covers a page that never fires onPageFinished.
-        handler.postDelayed(timeout, 100000);
+        final Handler handler = new Handler(Looper.getMainLooper());
+        commentsHandler = handler;
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final AtomicBoolean loopStarted = new AtomicBoolean(false);
+        final int maxScrolls = 7;
 
-        title.setText("Scanning your Reels feed…");
-        webView.loadUrl("https://www.instagram.com/reels/");
+        final Runnable poll = new Runnable() {
+            @Override
+            public void run() {
+                if (settled.get() || commentsWebView != webView) return;
+                webView.evaluateJavascript(
+                        "(function(){ if(!window.__rwComments) return -1; return window.__rwComments.collect(); })()",
+                        value -> {
+                            if (settled.get() || commentsWebView != webView) return;
+                            int count = -1;
+                            try {
+                                count = Integer.parseInt(String.valueOf(value).replace("\"", ""));
+                            } catch (Exception ignored) {
+                                count = -1;
+                            }
+                            if (count < 0) return;
+                            webView.evaluateJavascript(
+                                    "(function(){ var c = window.__rwComments; if(!c) return; if (c.loginRequired) { window.RWComments.finish(JSON.stringify({status:'login_required'})); return; } if ((c.empty && c.scrolls >= 2) || (c.items.length >= 25 && c.scrolls >= 3) || c.scrolls >= " + maxScrolls + ") { window.RWComments.finish(JSON.stringify({status:'ok', items: c.items, empty: c.empty, scrolls: c.scrolls, rawPayloads: c.rawCount})); } })()",
+                                    null
+                            );
+                        }
+                );
+                handler.postDelayed(this, 900);
+            }
+        };
+
+        final Runnable timeout = () -> {
+            if (settled.get() || commentsWebView != webView) return;
+            settled.set(true);
+            handler.removeCallbacksAndMessages(null);
+            webView.evaluateJavascript(
+                    "(function(){ var c = window.__rwComments; if(!c) { window.RWComments.finish(JSON.stringify({status:'error', message:'Your Activity comments page did not finish loading.'})); return; } c.collect(); window.RWComments.finish(JSON.stringify({status: (c.items.length > 0 || c.empty) ? 'ok' : 'error', items: c.items, empty: c.empty, scrolls: c.scrolls, rawPayloads: c.rawCount, message:'Comment activity scan timed out.'})); })()",
+                    null
+            );
+        };
+
+        webView.setWebViewClient(createSilentInstagramClient(new SilentPageCallbacks() {
+            @Override
+            public void onPageStarted(WebView view, String url) {
+                view.evaluateJavascript(COMMENTS_HOOK_JS, null);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                Log.i(TAG, "comments activity finished url=" + url);
+                if (settled.get() || commentsWebView != webView) return;
+                view.evaluateJavascript(COMMENTS_HOOK_JS + "\n" + COMMENTS_COLLECTOR_JS, null);
+                if (loopStarted.compareAndSet(false, true)) {
+                    handler.postDelayed(poll, 1200);
+                }
+            }
+
+            @Override
+            public void onMainFrameError() {
+                if (!settled.get() && commentsWebView == webView) {
+                    settled.set(true);
+                    commentsScanFinished = true;
+                    destroyCommentsWebView();
+                    deliverCommentsScan("{\"status\":\"error\",\"message\":\"Could not open Instagram comment activity. Check your connection.\"}");
+                }
+            }
+        }));
+
+        handler.postDelayed(timeout, 38000);
+        webView.loadUrl("https://www.instagram.com/your_activity/interactions/comments/");
     }
+
+    private class CommentsBridge {
+        @JavascriptInterface
+        public void finish(String payload) {
+            runOnUiThread(() -> {
+                if (!commentsScanFinished) {
+                    commentsScanFinished = true;
+                    destroyCommentsWebView();
+                    deliverCommentsScan(payload == null ? "{\"status\":\"error\"}" : payload);
+                }
+            });
+        }
+    }
+
+    private void deliverCommentsScan(String payload) {
+        if (mainWebView == null) return;
+        try {
+            String quoted = JSONObject.quote(payload);
+            mainWebView.post(() -> mainWebView.evaluateJavascript(
+                    "window.__onAndroidCommentsScanResult && window.__onAndroidCommentsScanResult(" + quoted + ")",
+                    null
+            ));
+        } catch (Exception e) {
+            Log.w(TAG, "comments scan delivery failed: " + e);
+        }
+    }
+
+    private static final String COMMENTS_HOOK_JS = """
+            (function(){
+              if (window.__rwCommentsHooked) return;
+              window.__rwCommentsHooked = true;
+              window.__rwCommentNetItems = [];
+              window.__rwCommentRawCount = 0;
+              function addItem(it){
+                if (!it || !it.text) return;
+                var cleanText = String(it.text).replace(/\\s+/g, ' ').trim();
+                if (cleanText.length < 1 || cleanText.length > 260) return;
+                window.__rwCommentNetItems.push({
+                  commentId: it.commentId ? String(it.commentId) : '',
+                  mediaId: it.mediaId ? String(it.mediaId).split('_')[0] : '',
+                  shortcode: it.shortcode ? String(it.shortcode) : '',
+                  text: cleanText.substring(0, 180),
+                  likes: Number(it.likes || 0) || 0,
+                  postAuthor: it.postAuthor ? String(it.postAuthor) : ''
+                });
+              }
+              function inspectText(url, txt){
+                if (!txt || typeof txt !== 'string') return;
+                if (url.indexOf('/bloks/apps/') < 0 && url.indexOf('/graphql') < 0 && url.indexOf('/interactions/') < 0 && url.indexOf('/comments/') < 0) return;
+                window.__rwCommentRawCount += 1;
+                try {
+                  var json = JSON.parse(txt);
+                  var stack = [json];
+                  var steps = 0;
+                  while (stack.length > 0 && steps < 4000) {
+                    steps++;
+                    var cur = stack.pop();
+                    if (!cur || typeof cur !== 'object') continue;
+                    if (Array.isArray(cur)) {
+                      for (var i = 0; i < cur.length; i++) stack.push(cur[i]);
+                      continue;
+                    }
+                    var t = cur.comment_text || '';
+                    var mid = cur.media_id || cur.target_media_id || cur.media_pk || (cur.media && (cur.media.pk || cur.media.id)) || '';
+                    var sc = cur.media_code || cur.shortcode || cur.code || (cur.media && cur.media.code) || '';
+                    var cid = cur.comment_id || '';
+                    var lc = cur.comment_like_count;
+                    if (typeof t === 'string' && t && (mid || sc || cid)) {
+                      addItem({ commentId: cid, mediaId: mid, shortcode: sc, text: t, likes: lc || 0, postAuthor: cur.media_owner_username || '' });
+                    }
+                    for (var k in cur) {
+                      if (Object.prototype.hasOwnProperty.call(cur, k) && cur[k] && typeof cur[k] === 'object') {
+                        stack.push(cur[k]);
+                      }
+                    }
+                  }
+                } catch(e) {}
+                // Also inspect Bloks action layout strings containing media/comment ids or post links.
+                var pairs = txt.match(/\\{(?:[^{}]{0,400})(?:comment_id|media_id|shortcode|code)[^{}]{0,400}\\}/g);
+                if (pairs) {
+                  for (var p = 0; p < pairs.length && p < 60; p++) {
+                    var seg = pairs[p];
+                    var tm = seg.match(/"(?:comment_text|text)"\\s*:\\s*"([^"\\\\]{1,180})"/);
+                    if (!tm) continue;
+                    var mm = seg.match(/"(?:media_id|media_pk|target_media_id)"\\s*:\\s*"?(\\d{10,24})"?/);
+                    var cm = seg.match(/"(?:comment_id|pk)"\\s*:\\s*"?(\\d{10,24})"?/);
+                    var sm = seg.match(/"(?:media_code|shortcode|code)"\\s*:\\s*"([A-Za-z0-9_-]{5,24})"/);
+                    var lm = seg.match(/"(?:comment_like_count|like_count)"\\s*:\\s*(\\d+)/);
+                    if (mm || cm || sm) {
+                      addItem({
+                        commentId: cm ? cm[1] : '',
+                        mediaId: mm ? mm[1] : '',
+                        shortcode: sm ? sm[1] : '',
+                        text: tm[1],
+                        likes: lm ? Number(lm[1]) : 0
+                      });
+                    }
+                  }
+                }
+              }
+              if (window.fetch) {
+                var origFetch = window.fetch;
+                window.fetch = function(input){
+                  var url = typeof input === 'string' ? input : (input && input.url) || '';
+                  return origFetch.apply(this, arguments).then(function(res){
+                    try {
+                      if (url && (url.indexOf('/bloks/') >= 0 || url.indexOf('/graphql') >= 0 || url.indexOf('/api/v1/') >= 0)) {
+                        res.clone().text().then(function(t){ inspectText(url, t); }).catch(function(){});
+                      }
+                    } catch(e) {}
+                    return res;
+                  });
+                };
+              }
+              if (window.XMLHttpRequest && XMLHttpRequest.prototype) {
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(m, u){
+                  this.__rwUrl = String(u || '');
+                  return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function(){
+                  var xhr = this;
+                  xhr.addEventListener('load', function(){
+                    try { inspectText(xhr.__rwUrl || '', xhr.responseText || ''); } catch(e) {}
+                  });
+                  return origSend.apply(this, arguments);
+                };
+              }
+            })();
+            """;
+
+    private static final String COMMENTS_COLLECTOR_JS = """
+            (function(){
+              if (window.__rwComments) return;
+              window.__rwComments = { items: [], seen: {}, scrolls: 0, rawCount: 0, empty: false, loginRequired: false };
+              var IGNORE = {
+                'Your activity': 1, 'Interactions': 1, 'Comments': 1, 'Likes': 1, 'Story replies': 1,
+                'Reviews': 1, 'Select': 1, 'Sort & filter': 1, 'Newest to oldest': 1,
+                'Oldest to newest': 1, 'Apply': 1, 'Cancel': 1, 'Delete': 1, 'Loading...': 1
+              };
+              function clean(s){
+                return String(s || '').replace(/\\s+/g, ' ').trim();
+              }
+              function codeFromHref(href){
+                if (!href) return '';
+                var parts = String(href).split('?')[0].split('/');
+                for (var i = 0; i < parts.length - 1; i++) {
+                  if ((parts[i] === 'reel' || parts[i] === 'reels' || parts[i] === 'p' || parts[i] === 'tv') && parts[i + 1]) return parts[i + 1];
+                }
+                return '';
+              }
+              function pushItem(it){
+                var text = clean(it.text || '');
+                if (!text || text.length < 1 || IGNORE[text]) return;
+                text = text.replace(/\\s+(?:\\d+[smhdwy]|just now|yesterday)$/i, '').trim();
+                if (!text || IGNORE[text]) return;
+                var key = (it.mediaId || it.shortcode || '') + '|' + text.toLowerCase();
+                if (window.__rwComments.seen[key]) return;
+                window.__rwComments.seen[key] = 1;
+                window.__rwComments.items.push({
+                  commentId: it.commentId || '',
+                  mediaId: it.mediaId || '',
+                  shortcode: it.shortcode || '',
+                  text: text.substring(0, 180),
+                  likes: Number(it.likes || 0) || 0,
+                  postAuthor: it.postAuthor || ''
+                });
+              }
+              window.__rwComments.collect = function(){
+                window.__rwComments.rawCount = window.__rwCommentRawCount || 0;
+                var netItems = window.__rwCommentNetItems || [];
+                for (var n = 0; n < netItems.length; n++) pushItem(netItems[n]);
+
+                var bodyText = clean(document.body ? document.body.innerText : '');
+                if (!document.querySelector('[role="main"]') && document.querySelector('input[type="password"]')) {
+                  window.__rwComments.loginRequired = true;
+                }
+                if (bodyText.indexOf("haven't commented") >= 0 || bodyText.indexOf('You have not commented') >= 0) {
+                  window.__rwComments.empty = true;
+                }
+
+                var links = document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"], a[href*="/tv/"]');
+                for (var l = 0; l < links.length; l++) {
+                  var a = links[l];
+                  var sc = codeFromHref(a.getAttribute('href') || '');
+                  var row = a.closest('[role="button"], li, div[data-bloks-name]') || a.parentElement;
+                  var rowText = clean(row ? row.innerText : a.innerText);
+                  var lm = rowText.match(/(\\d+)\\s+like/i);
+                  rowText = rowText.replace(/\\b\\d+\\s+likes?\\b/gi, '').trim();
+                  if (rowText && rowText.length <= 220) {
+                    pushItem({ shortcode: sc, text: rowText, likes: lm ? Number(lm[1]) : 0 });
+                  }
+                }
+
+                // Always scan WebBloks button/container DOM rows too (not just when netItems is empty),
+                // because Instagram renders comments inside div[role="button"] rows without <a> links.
+                var buttons = document.querySelectorAll('[role="main"] [role="button"], div[data-bloks-name*="Row"], div[data-bloks-name*="Container"]');
+                for (var b = 0; b < buttons.length; b++) {
+                  var el = buttons[b];
+                  if (el.querySelectorAll('[role="button"]').length > 1) continue;
+                  var spans = el.querySelectorAll('span[dir="auto"], span');
+                  var best = '';
+                  for (var sp = 0; sp < spans.length; sp++) {
+                    var t = clean(spans[sp].innerText);
+                    if (!t || IGNORE[t] || /^\\d+[smhdwy]$/i.test(t) || /^[a-z0-9._]{2,30}$/.test(t)) continue;
+                    if (t.length > best.length && t.length <= 200) best = t;
+                  }
+                  if (best && el.querySelector('img')) {
+                    pushItem({ text: best, likes: 0 });
+                  }
+                }
+
+                console.warn('[CommentsDOM] path=' + window.location.pathname + ' net=' + netItems.length + ' items=' + window.__rwComments.items.length + ' scrolls=' + window.__rwComments.scrolls + ' raw=' + window.__rwComments.rawCount);
+
+                var main = document.querySelector('[role="main"]') || document.body;
+                var scroller = null;
+                var divs = main ? main.querySelectorAll('div') : [];
+                for (var d = 0; d < divs.length; d++) {
+                  var st = window.getComputedStyle(divs[d]);
+                  if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && divs[d].scrollHeight > divs[d].clientHeight + 30) {
+                    scroller = divs[d];
+                    break;
+                  }
+                }
+                if (scroller) {
+                  scroller.scrollBy(0, Math.round(scroller.clientHeight * 0.9));
+                } else {
+                  window.scrollBy(0, 850);
+                }
+                if (window.__rwComments.items.length > 0 || window.__rwComments.empty || window.__rwComments.rawCount >= 2) {
+                  window.__rwComments.scrolls += 1;
+                }
+                return window.__rwComments.items.length;
+              };
+            })();
+            """;
 
     private void deliverAsyncResult(String reqId, String payload) {
         if (mainWebView == null || reqId == null) return;
@@ -1495,11 +1905,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void finish(String payload) {
             runOnUiThread(() -> {
-                if (feedDialog != null && feedDialog.isShowing()) {
+                if (!feedScanFinished) {
                     feedScanFinished = true;
-                    feedDialog.dismiss();
+                    destroyFeedWebView();
+                    deliverFeedScan(payload == null ? "{\"status\":\"error\"}" : payload);
                 }
-                deliverFeedScan(payload == null ? "{\"status\":\"error\"}" : payload);
             });
         }
     }
@@ -1555,8 +1965,9 @@ public class MainActivity extends Activity {
                   window.__rwFeed.loginRequired = true;
                 }
                 var articles = document.querySelectorAll('article');
+                var videos = document.querySelectorAll('video');
+                console.warn('[FeedDOM] path=' + window.location.pathname + ' articles=' + articles.length + ' videos=' + videos.length + ' links=' + document.querySelectorAll('a[href]').length + ' items=' + window.__rwFeed.items.length + ' pwd=' + Boolean(document.querySelector('input[type="password"]')));
                 if (articles.length === 0) {
-                  var videos = document.querySelectorAll('video');
                   var videoContainers = [];
                   for (var v = 0; v < videos.length; v++) {
                     var el = videos[v];
@@ -1573,7 +1984,7 @@ public class MainActivity extends Activity {
                   var text = clean(a.innerText || '');
                   if (!text) continue;
                   var author = '';
-                  var code = window.__rwFeed.codeFromHref(window.location.pathname) || '';
+                  var code = '';
                   var anchors = a.querySelectorAll('a[href]');
                   for (var j = 0; j < anchors.length; j++) {
                     var href = anchors[j].getAttribute('href') || '';
@@ -1649,15 +2060,32 @@ public class MainActivity extends Activity {
                   }
                 }
                 if (scroller) {
-                  scroller.scrollBy({ top: Math.round(scroller.clientHeight * 0.95), behavior: 'smooth' });
+                  scroller.scrollBy({ top: Math.round(scroller.clientHeight * 0.95), behavior: 'auto' });
                 } else {
                   window.scrollBy(0, Math.round(window.innerHeight * 0.9));
                 }
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+                window.dispatchEvent(new WheelEvent('wheel', { deltaY: 900 }));
                 window.__rwFeed.scrolls += 1;
                 return window.__rwFeed.items.length;
               };
             })();
             """;
+
+    private synchronized void appendDiag(String line) {
+        if (line == null || line.isEmpty()) return;
+        try {
+            File f = new File(getFilesDir(), "rw_diag.txt");
+            if (f.exists() && f.length() > 48 * 1024) {
+                f.delete();
+            }
+            try (FileOutputStream out = new FileOutputStream(f, true)) {
+                String ts = String.valueOf(System.currentTimeMillis() % 1000000);
+                out.write((ts + " " + line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     private static String readStreamUtf8(InputStream in) {
         if (in == null) return "";

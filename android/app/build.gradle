@@ -25,3 +25,15 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+// Always ship the current web build inside the APK. Without this the packaged
+// assets can silently go stale and the APK keeps running old login code.
+tasks.register('syncWebAssets', Sync) {
+    from rootProject.file('../dist')
+    into layout.projectDirectory.dir('src/main/assets/web')
+    onlyIf { rootProject.file('../dist').exists() }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'syncWebAssets'
+}

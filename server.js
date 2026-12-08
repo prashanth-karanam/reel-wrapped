@@ -170,7 +170,7 @@ function extractDirectItemData(item) {
     commentCount: Number.isFinite(commentCount) && commentCount > 0 ? commentCount : 0
   };
 }
-async function buildFriendsFromDirectInbox(inboxJson, dsUserIdFallback, maxPages, fetchJson) {
+async function buildFriendsFromDirectInbox(inboxJson, dsUserIdFallback, maxPages, fetchJson, onProgress) {
   const viewerPk = String(inboxJson.viewer?.pk || dsUserIdFallback || "");
   const viewerUsername = String(inboxJson.viewer?.username || "instagram_user");
   const threads = Array.isArray(inboxJson.inbox?.threads) ? inboxJson.inbox.threads : [];
@@ -369,6 +369,7 @@ async function buildFriendsFromDirectInbox(inboxJson, dsUserIdFallback, maxPages
       hasOlder,
       scanComplete: !hasOlder
     });
+    onProgress?.(friends.length, friendName);
   }
   friends.sort((a, b) => b.totalReels - a.totalReels || b.messagesScanned - a.messagesScanned);
   friends.forEach((f, idx) => {

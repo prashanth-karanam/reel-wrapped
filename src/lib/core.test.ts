@@ -34,6 +34,7 @@ import {
   isLoopbackIp,
 } from './browserAuth';
 import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
+import { friendNeedsDeepScan } from './directInboxParser';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
   assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
@@ -499,4 +500,95 @@ test('computeHasMoreHistory and threadItemsFromDetail detect capped threads and 
   assert.equal(detail.rawEdgeCount, 1);
   assert.equal(detail.hasPreviousPage, true);
   assert.equal(detail.items.length, 1);
+
+  const detailOlder = threadItemsFromDetail({
+    data: {
+      get_slide_thread_nullable: {
+        as_ig_direct_thread: {
+          viewer_id: '10',
+          slide_messages: {
+            page_info: { has_previous_page: false, has_next_page: true },
+            edges: [
+              {
+                node: {
+                  id: 'm2',
+                  timestamp_ms: 1700000001000,
+                  sender_fbid: '2',
+                  content_type: 'TEXT',
+                  text_body: 'hi',
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(detailOlder.hasPreviousPage, false);
+  assert.equal(detailOlder.hasNextPage, true);
+  assert.equal(computeHasMoreHistory(detailOlder.rawEdgeCount, 1000, detailOlder.hasNextPage).hasOlder, true);
+
+  // IGDMessageListOffMsysQuery uses fetch__SlideThread with sender_igid + end_cursor.
+  const pageResult = threadItemsFromDetail({
+    data: {
+      fetch__SlideThread: {
+        id: 'slide_999',
+        as_ig_direct_thread: {
+          id: '999',
+          slide_messages: {
+            page_info: { has_previous_page: false, has_next_page: true, end_cursor: 'cursor_abc' },
+            edges: [
+              {
+                node: {
+                  id: 'm3',
+                  sender_igid: '10',
+                  timestamp_ms: 1700000002000,
+                  content_type: 'TEXT',
+                  text_body: 'watch https://www.instagram.com/reel/Cxyz123/',
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  }, '10');
+  assert.equal(pageResult.endCursor, 'cursor_abc');
+  assert.equal(pageResult.slideThreadId, 'slide_999');
+  assert.equal(pageResult.viewerPk, '10');
+  assert.equal(pageResult.items[0].item_type, 'xma_media_share');
+  assert.equal(pageResult.items[0].user_id, '10');
+});
+
+test('friendNeedsDeepScan flags legacy partial scans and preserves verified completion', () => {
+  const base = DEMO_FRIENDS[0];
+  assert.equal(friendNeedsDeepScan({ ...base, threadId: undefined }), false);
+  assert.equal(
+    friendNeedsDeepScan({ ...base, threadId: 't1', hasOlder: true, historyCursorVer: 2, scanComplete: false }),
+    true
+  );
+  // Pre-v2 scan with even 20+ messages and no verified scanComplete should still dig deeper
+  assert.equal(
+    friendNeedsDeepScan({
+      ...base,
+      threadId: 't2',
+      hasOlder: false,
+      scanComplete: false,
+      historyCursorVer: undefined,
+      messagesScanned: 80,
+    }),
+    true
+  );
+  // Verified cursor v2 scan at true end should stop cleanly
+  assert.equal(
+    friendNeedsDeepScan({
+      ...base,
+      threadId: 't3',
+      hasOlder: false,
+      scanComplete: true,
+      historyCursorVer: 2,
+      messagesScanned: 80,
+    }),
+    false
+  );
 });

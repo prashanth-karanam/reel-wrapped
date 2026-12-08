@@ -43,6 +43,7 @@ import { androidScanFeed, isFeedScanAvailable } from './lib/feedScan';
 import { androidScanComments, isCommentCheckAvailable } from './lib/commentScan';
 import { scoreFeed } from './lib/feedScoring';
 import type { InstagramAuthSuccessPayload } from './components/InstagramLoginForm';
+import { friendNeedsDeepScan } from './lib/directInboxParser';
 import {
   androidScanFriendDeep,
   androidScanSession,
@@ -54,10 +55,10 @@ import {
 type AppTab = 'leaderboard' | 'dossier' | 'ghost' | 'feed' | 'story';
 
 const ONBOARDING_STORAGE_KEY = 'rw_onboarding_done_v1';
-/** Conversations pulled per manual "load more" tap on the leaderboard. */
+/** Conversations pulled per inbox slice during the initial / full sweep. */
 const LOAD_MORE_BATCH = 15;
-/** Slices one automatic scan may read before it pauses for the next tap. */
-const MAX_SCAN_PASSES = 6;
+/** Safety ceiling on inbox slices (60 * 15 = 900 threads) so a scan never stops artificially early. */
+const MAX_SCAN_PASSES = 60;
 /** Automatic scans are skipped if one already ran inside this window. */
 const AUTO_SCAN_COOLDOWN_MS = 20 * 60 * 1000;
 
@@ -81,10 +82,32 @@ function mergeFriendLists(base: FriendDossier[], incoming: FriendDossier[]): Fri
       friend.messagesScanned > existing.messagesScanned ||
       friend.totalReels > existing.totalReels ||
       (friend.messagesScanned === existing.messagesScanned &&
-        Boolean(friend.scanComplete) &&
-        !existing.scanComplete);
+        (Boolean(friend.hasOlder) !== Boolean(existing.hasOlder) ||
+          (!existing.oldestCursor && Boolean(friend.oldestCursor)) ||
+          (Boolean(friend.scanComplete) && !existing.scanComplete) ||
+          (friend.historyCursorVer === 2 && existing.historyCursorVer !== 2)));
     if (isRicher) {
-      byThread.set(key, { ...friend, aiAnalysis: existing.aiAnalysis ?? null });
+      // Never lose a known cursor or hasOlder=true flag if a shallow scan accidentally omitted it.
+      const keepOlderOnIncomplete = Boolean(
+        existing.hasOlder && !friend.hasOlder && !friend.scanComplete && friend.historyCursorVer !== 2
+      );
+      byThread.set(key, {
+        ...friend,
+        slideThreadId: friend.slideThreadId || existing.slideThreadId,
+        oldestCursor: friend.oldestCursor || (keepOlderOnIncomplete ? existing.oldestCursor : null),
+        hasOlder: friend.hasOlder || keepOlderOnIncomplete,
+        scanComplete: Boolean(friend.scanComplete && !keepOlderOnIncomplete),
+        aiAnalysis: existing.aiAnalysis ?? null,
+      });
+    } else if (friend.historyCursorVer === 2 || existing.hasOlder) {
+      byThread.set(key, {
+        ...existing,
+        slideThreadId: friend.slideThreadId || existing.slideThreadId,
+        oldestCursor: existing.oldestCursor || friend.oldestCursor,
+        hasOlder: Boolean(existing.hasOlder || friend.hasOlder),
+        scanComplete: Boolean(existing.scanComplete && !existing.hasOlder && !friend.hasOlder),
+        historyCursorVer: friend.historyCursorVer || existing.historyCursorVer,
+      });
     }
   }
   const merged = Array.from(byThread.values()).sort(
@@ -135,6 +158,8 @@ export default function App() {
 
   const globalFileInputRef = useRef<HTMLInputElement | null>(null);
   const scanRunRef = useRef(false);
+  const scanAbortRef = useRef(false);
+  const friendAbortRef = useRef(false);
   const autoScanRef = useRef('');
 
   const showToast = (msg: string) => {
@@ -361,22 +386,43 @@ export default function App() {
   const scanReelsDeep = async (accountKey: string, cookie: string) => {
     if (scanRunRef.current) return;
     scanRunRef.current = true;
+    scanAbortRef.current = false;
     setIsScanningReels(true);
-    setScanStatusText('Starting deep scan...');
+    setScanStatusText('Starting live deep scan...');
+    let abortedByUser = false;
+    let hadTransientError = false;
     try {
       const start = (await loadAccountVault(accountKey)) || null;
       if (!start) return;
       const savedOffset = Math.max(0, Math.floor(start.scanOffset ?? 0));
       const savedTotal = Math.max(0, Math.floor(start.totalThreads ?? 0));
-      const needsMoreInboxThreads = Boolean(start.hasMoreThreads) && savedOffset < savedTotal;
-      const hasCappedFriends = start.friends.some((f) => f.hasOlder && f.threadId);
-      let offset = !needsMoreInboxThreads && hasCappedFriends ? savedOffset : savedTotal > 0 && savedOffset >= savedTotal ? 0 : savedOffset;
+      const needsMoreInboxThreads =
+        Boolean(start.hasMoreThreads) && (savedTotal === 0 || savedOffset < savedTotal);
+      const hasDeepTargets = start.friends.some(friendNeedsDeepScan);
+      // When all inbox threads are indexed and older DM pages remain, do one quick
+      // top-15 check for new DMs and immediately stream cursor pages of older history.
+      const quickRefreshOnly = !needsMoreInboxThreads && hasDeepTargets;
+      let offset = quickRefreshOnly
+        ? 0
+        : !start.hasMoreThreads
+          ? 0
+          : savedOffset;
       let addedReels = 0;
+      let liveProcessed = 0;
 
-      // Serialize partial UI/storage merges so every 2-thread swarm updates the UI immediately
-      // without racing against IndexedDB writes.
+      // Serialize partial UI/storage merges so every single finished chat or cursor
+      // chunk updates the live leaderboard immediately without racing IndexedDB writes.
       let mergeChain = Promise.resolve();
-      const applyPartialSwarm = (partialFriends: FriendDossier[]) => {
+      const applyPartialSwarm = (partialFriends: FriendDossier[], customStatus?: string) => {
+        const latestFriend = partialFriends[partialFriends.length - 1];
+        if (customStatus) {
+          setScanStatusText(customStatus);
+        } else if (latestFriend) {
+          liveProcessed += 1;
+          setScanStatusText(
+            `Live scan: ${latestFriend.name} (${latestFriend.totalReels.toLocaleString()} reels · ${liveProcessed} updated)`
+          );
+        }
         setActiveVault((prev) => {
           if (!prev || prev.accountKey !== accountKey) return prev;
           const merged = mergeFriendLists(prev.friends, partialFriends);
@@ -400,25 +446,40 @@ export default function App() {
           .catch(() => {});
       };
 
-      // Phase 1: Sweep inbox conversation slices if any threads remain or on a fresh refresh pass.
-      if (needsMoreInboxThreads || !hasCappedFriends) {
-        for (let pass = 0; pass < MAX_SCAN_PASSES; pass++) {
+      // Phase 1: Sweep all remaining inbox slices until Instagram confirms the true end.
+      if (quickRefreshOnly || needsMoreInboxThreads || !hasDeepTargets || offset === 0) {
+        const passCap = quickRefreshOnly ? 1 : MAX_SCAN_PASSES;
+        for (let pass = 0; pass < passCap; pass++) {
+          if (scanAbortRef.current) {
+            abortedByUser = true;
+            break;
+          }
           const latest = (await loadAccountVault(accountKey)) || null;
           if (!latest) return;
           if (pass > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 1400 + Math.random() * 1000));
+            await new Promise((resolve) => setTimeout(resolve, 650 + Math.floor(Math.random() * 400)));
+          }
+          if (scanAbortRef.current) {
+            abortedByUser = true;
+            break;
           }
 
           const res = await androidScanSession(
             cookie,
             2,
             (count, name) => {
-              setScanStatusText(`Scanning ${name} (${count} in current batch)...`);
+              setScanStatusText(
+                quickRefreshOnly
+                  ? `Checking newest DMs (${name})...`
+                  : `Scanning inbox threads: ${name} (${count} in slice)...`
+              );
             },
             applyPartialSwarm,
             {
+              accountKey,
               threadOffset: offset,
               threadLimit: LOAD_MORE_BATCH,
+              pageCount: quickRefreshOnly ? 60 : 300,
               skipViewerProfile: pass > 0 || Boolean(latest.viewerAvatar),
             }
           );
@@ -440,9 +501,9 @@ export default function App() {
             ...freshLatest,
             friends: merged,
             updatedAt: Date.now(),
-            scanOffset: res.nextOffset,
-            totalThreads: res.totalThreads,
-            hasMoreThreads: res.hasMoreThreads,
+            scanOffset: quickRefreshOnly ? freshLatest.scanOffset : res.nextOffset,
+            totalThreads: Math.max(freshLatest.totalThreads ?? 0, res.totalThreads),
+            hasMoreThreads: quickRefreshOnly ? freshLatest.hasMoreThreads : res.hasMoreThreads,
             viewerAvatar: freshLatest.viewerAvatar || res.viewerAvatar || '',
             detectedViewerName: freshLatest.detectedViewerName || res.username,
             lastScanAt: Date.now(),
@@ -451,62 +512,108 @@ export default function App() {
           setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
           setVaults(await listSavedVaults());
 
-          if (res.nextOffset <= offset) break;
+          if (quickRefreshOnly || res.nextOffset <= offset) break;
           offset = res.nextOffset;
           if (!res.hasMoreThreads) break;
         }
       }
 
-      // Phase 2: Dig deeper into threads that hit the initial message cap (e.g. 3k+ reel chats).
-      const afterInbox = (await loadAccountVault(accountKey)) || null;
-      if (afterInbox) {
-        const cappedFriends = afterInbox.friends
-          .filter((f) => f.hasOlder && f.threadId)
-          .slice(0, 6);
+      // Phase 2: Stream older/previous DMs cursor-by-cursor until EVERY conversation reaches
+      // its true beginning (or user taps Pause / repeated transient failures occur).
+      let deepTurns = 0;
+      const failCounts = new Map<string, number>();
+      while (!scanAbortRef.current && deepTurns < 2000) {
+        const snapshot = (await loadAccountVault(accountKey)) || null;
+        if (!snapshot) break;
+        const nextTargets = snapshot.friends
+          .filter((f) => friendNeedsDeepScan(f) && (failCounts.get(f.threadId || f.id) || 0) < 2)
+          .sort((a, b) => b.totalReels - a.totalReels);
+        if (nextTargets.length === 0) break;
 
-        for (let i = 0; i < cappedFriends.length; i++) {
-          const target = cappedFriends[i];
-          setScanStatusText(`Digging deeper into ${target.name} (${i + 1}/${cappedFriends.length})...`);
-          if (i > 0) {
-            await new Promise((resolve) => setTimeout(resolve, 1100 + Math.random() * 600));
-          }
-          const deepRes = await androidScanFriendDeep(cookie, target);
-          if (!deepRes.ok) continue;
-
-          const current = (await loadAccountVault(accountKey)) || afterInbox;
-          const before = current.friends.reduce((sum, f) => sum + f.totalReels, 0);
-          const merged = mergeFriendLists(current.friends, [deepRes.dossier]);
-          const after = merged.reduce((sum, f) => sum + f.totalReels, 0);
-          addedReels += Math.max(0, after - before);
-
-          const updated: AccountVault = {
-            ...current,
-            friends: merged,
-            updatedAt: Date.now(),
-            lastScanAt: Date.now(),
-          };
-          await saveAccountVault(updated);
-          setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
+        const target = nextTargets[0];
+        const targetKey = target.threadId || target.id;
+        deepTurns += 1;
+        setScanStatusText(
+          `Scanning older DMs with ${target.name} (${target.totalReels.toLocaleString()} reels · ${nextTargets.length} chats left)...`
+        );
+        if (deepTurns > 1) {
+          await new Promise((resolve) => setTimeout(resolve, 200 + Math.floor(Math.random() * 150)));
         }
-        setVaults(await listSavedVaults());
+        if (scanAbortRef.current) {
+          abortedByUser = true;
+          break;
+        }
+        const deepRes = await androidScanFriendDeep(cookie, target, accountKey, {
+          maxCursorSteps: 14,
+          shouldStop: () => scanAbortRef.current,
+          onProgress: (liveDossier, meta) => {
+            applyPartialSwarm(
+              [liveDossier],
+              `Scanning ${liveDossier.name}: ${liveDossier.totalReels.toLocaleString()} reels (${meta.oldestDate || 'loading older'} · ${nextTargets.length} chats left)`
+            );
+          },
+        });
+        await mergeChain;
+        if (scanAbortRef.current) {
+          abortedByUser = true;
+        }
+        if (!deepRes.ok) {
+          hadTransientError = true;
+          failCounts.set(targetKey, (failCounts.get(targetKey) || 0) + 1);
+          continue;
+        }
+        if (deepRes.interrupted) {
+          hadTransientError = true;
+          failCounts.set(targetKey, (failCounts.get(targetKey) || 0) + 1);
+        } else {
+          failCounts.set(targetKey, 0);
+        }
+
+        const current = (await loadAccountVault(accountKey)) || snapshot;
+        const before = current.friends.reduce((sum, f) => sum + f.totalReels, 0);
+        const merged = mergeFriendLists(current.friends, [deepRes.dossier]);
+        const after = merged.reduce((sum, f) => sum + f.totalReels, 0);
+        addedReels += Math.max(0, after - before);
+
+        const updated: AccountVault = {
+          ...current,
+          friends: merged,
+          updatedAt: Date.now(),
+          lastScanAt: Date.now(),
+        };
+        await saveAccountVault(updated);
+        setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
       }
+      await mergeChain;
+      setVaults(await listSavedVaults());
 
       const finalVault = (await loadAccountVault(accountKey)) || null;
       const stillHasOlder = Boolean(
-        finalVault?.hasMoreThreads || finalVault?.friends.some((f) => f.hasOlder)
+        finalVault?.hasMoreThreads || finalVault?.friends.some(friendNeedsDeepScan)
       );
 
-      showToast(
-        addedReels > 0
-          ? `Found ${addedReels} more reel${addedReels === 1 ? '' : 's'}${stillHasOlder ? ' — tap Scan more to dig deeper.' : '.'}`
-          : stillHasOlder
-          ? 'Paused safely — tap "Scan more reels" to dig deeper into older history.'
-          : 'Reached the end of your scanned inbox history.'
-      );
+      if (abortedByUser) {
+        showToast(
+          `Paused scan (${addedReels > 0 ? `+${addedReels} reels saved` : 'progress saved'}). Tap "Scan more reels" anytime to resume.`
+        );
+      } else if (stillHasOlder || hadTransientError) {
+        showToast(
+          addedReels > 0
+            ? `Found ${addedReels} more reel${addedReels === 1 ? '' : 's'} — tap "Scan more reels" to resume remaining history.`
+            : 'Paused safely (Instagram busy) — tap "Scan more reels" to resume older history.'
+        );
+      } else {
+        showToast(
+          addedReels > 0
+            ? `Found ${addedReels} more reel${addedReels === 1 ? '' : 's'} — reached the end of every conversation.`
+            : 'Reached the true end of every conversation in your inbox.'
+        );
+      }
     } catch (err: any) {
       setSessionIssue(err?.message || 'Could not reach Instagram to scan reels.');
     } finally {
       scanRunRef.current = false;
+      scanAbortRef.current = false;
       setIsScanningReels(false);
       setScanStatusText(null);
     }
@@ -554,7 +661,13 @@ export default function App() {
   };
 
   const handleScanMore = async (friend: FriendDossier) => {
-    if (!activeVault || !friend.threadId || !friend.oldestCursor) return;
+    if (!activeVault || !friend.threadId || (!friend.oldestCursor && !friendNeedsDeepScan(friend))) {
+      return;
+    }
+    if (scanRunRef.current) {
+      showToast('Full inbox scan is running — tap Pause first to scan a single chat.');
+      return;
+    }
     const cookie = resolveActiveCookie(activeVault.accountKey);
     if (!cookie) {
       setSessionIssue(
@@ -563,15 +676,41 @@ export default function App() {
       return;
     }
 
+    const accountKey = activeVault.accountKey;
+    friendAbortRef.current = false;
     setScanningFriendId(friend.id);
+    setScanStatusText(`Scanning older DMs with ${friend.name}...`);
+    let persistChain = Promise.resolve();
     try {
       if (isAndroidApp()) {
-        const deepRes = await androidScanFriendDeep(cookie, friend);
+        const deepRes = await androidScanFriendDeep(cookie, friend, accountKey, {
+          maxCursorSteps: 5000,
+          shouldStop: () => friendAbortRef.current,
+          onProgress: (liveDossier, meta) => {
+            setScanStatusText(
+              `Scanning ${liveDossier.name}: ${liveDossier.totalReels.toLocaleString()} reels (${meta.oldestDate || 'loading older'})`
+            );
+            setActiveVault((prev) => {
+              if (!prev || prev.accountKey !== accountKey) return prev;
+              const merged = mergeFriendLists(prev.friends, [liveDossier]);
+              return { ...prev, friends: merged, updatedAt: Date.now() };
+            });
+            persistChain = persistChain
+              .then(async () => {
+                const latest = (await loadAccountVault(accountKey)) || null;
+                if (!latest) return;
+                const merged = mergeFriendLists(latest.friends, [liveDossier]);
+                await saveAccountVault({ ...latest, updatedAt: Date.now(), friends: merged });
+              })
+              .catch(() => {});
+          },
+        });
+        await persistChain;
         if (!deepRes.ok) {
           showToast(deepRes.message || 'Could not load older messages.');
           return;
         }
-        const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
+        const latest = (await loadAccountVault(accountKey)) || activeVault;
         const merged = mergeFriendLists(latest.friends, [deepRes.dossier]);
         const updatedVault: AccountVault = {
           ...latest,
@@ -584,13 +723,21 @@ export default function App() {
         );
         setVaults(await listSavedVaults());
         const diff = Math.max(0, deepRes.dossier.totalReels - friend.totalReels);
-        showToast(
-          diff > 0
-            ? `Found ${diff} more reel${diff === 1 ? '' : 's'} with ${friend.name}`
-            : deepRes.dossier.hasOlder
-            ? `Loaded older messages for ${friend.name} — tap again to dig deeper`
-            : `Reached the beginning of your chat with ${friend.name}`
-        );
+        if (friendAbortRef.current) {
+          showToast(`Paused ${friend.name}${diff > 0 ? ` (+${diff} reels saved)` : ''} — tap Scan More to continue.`);
+        } else if (deepRes.interrupted || deepRes.dossier.hasOlder) {
+          showToast(
+            diff > 0
+              ? `Found ${diff} more reel${diff === 1 ? '' : 's'} with ${friend.name} — tap Scan More to continue.`
+              : `Paused safely for ${friend.name} — tap Scan More to continue.`
+          );
+        } else {
+          showToast(
+            diff > 0
+              ? `Found ${diff} more reel${diff === 1 ? '' : 's'} — reached the beginning of ${friend.name}.`
+              : `Reached the beginning of your chat with ${friend.name}.`
+          );
+        }
         return;
       }
 
@@ -691,8 +838,22 @@ export default function App() {
           : `Reached end of scanned slice for ${friend.name}`
       );
     } finally {
+      friendAbortRef.current = false;
       setScanningFriendId(null);
+      if (!scanRunRef.current) setScanStatusText(null);
     }
+  };
+
+  /** Pauses the active single-chat deep scan cleanly. */
+  const handlePauseFriendScan = () => {
+    friendAbortRef.current = true;
+    showToast('Pausing chat scan after current page...');
+  };
+
+  /** Pauses the active inbox scan cleanly. */
+  const handlePauseReelsScan = () => {
+    scanAbortRef.current = true;
+    showToast('Pausing scan after current page...');
   };
 
   /** Manual nudge for the automatic reel scan (and a re-login prompt if the
@@ -714,10 +875,11 @@ export default function App() {
   /** Opens the native feed reader, scores what it saw, and saves the result. */
   const handleScanFeed = async () => {
     if (!activeVault || isScanningFeed || isTutorialOpen) return;
+    const cookie = resolveActiveCookie(activeVault.accountKey);
     setFeedError(null);
     setIsScanningFeed(true);
     try {
-      const res = await androidScanFeed();
+      const res = await androidScanFeed(cookie);
       if (!res.ok) {
         if (res.loginRequired) {
           setSessionIssue(`${res.message} Sign in again and the feed check will work.`);
@@ -761,11 +923,7 @@ export default function App() {
   /** Reads comment sections on the viewer's recent posts and saves the likes. */
   const handleScanComments = async () => {
     if (!activeVault || isScanningComments) return;
-    let cookie = getSessionCookieForAccount(activeVault.accountKey);
-    if (!cookie && isAndroidApp()) {
-      cookie = getAndroidSavedCookies();
-      if (cookie) saveSessionCookieForAccount(activeVault.accountKey, cookie);
-    }
+    const cookie = resolveActiveCookie(activeVault.accountKey);
     if (!cookie) {
       setCommentError('Your Instagram session is no longer in memory. Sign in again to read comments.');
       setSessionIssue(
@@ -777,7 +935,10 @@ export default function App() {
     setCommentError(null);
     setIsScanningComments(true);
     try {
-      const res = androidScanComments(cookie, activeVault.detectedViewerName || activeVault.username);
+      const res = await androidScanComments(
+        cookie,
+        activeVault.detectedViewerName || activeVault.username
+      );
       if (!res.ok) {
         setCommentError(res.message);
         return;
@@ -805,7 +966,7 @@ export default function App() {
   useEffect(() => {
     const vault = activeVault;
     if (!vault || vault.source !== 'live_session' || !isAndroidApp()) return;
-    const needsScan = vault.hasMoreThreads === true || vault.friends.some((f) => f.hasOlder);
+    const needsScan = vault.hasMoreThreads === true || vault.friends.some(friendNeedsDeepScan);
     if (!needsScan) return;
     if (autoScanRef.current === vault.accountKey) return;
     // Reopening the app should not start another sweep straight away.
@@ -1023,6 +1184,7 @@ export default function App() {
                   }}
                   onOpenWrappedStory={() => setIsWrappedOpen(true)}
                   onScanMore={activeVault.source === 'live_session' ? handleScanMore : undefined}
+                  onPauseFriendScan={handlePauseFriendScan}
                   scanningFriendId={scanningFriendId}
                   conversationsLoaded={activeVault.scanOffset ?? friends.length}
                   totalConversations={activeVault.totalThreads}
@@ -1034,6 +1196,7 @@ export default function App() {
                       ? handleScanMoreReels
                       : undefined
                   }
+                  onPauseReelsScan={handlePauseReelsScan}
                 />
               )}
 

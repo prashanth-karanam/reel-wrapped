@@ -89,10 +89,71 @@ export interface FriendDossier {
   ghostMessages: GhostMessage[];
   totalReelLikes: number | null;
   totalReelComments: number | null;
+  slideThreadId?: string;
+  historyCursorVer?: number;
   oldestCursor?: string | null;
   hasOlder?: boolean;
   scanComplete?: boolean;
   aiAnalysis?: AiDossierAnalysis | null;
+}
+
+export interface CachedThreadArchive {
+  threadKey: string;
+  viewerPk: string;
+  slideThreadId?: string;
+  endCursor?: string | null;
+  hasOlder: boolean;
+  historyCursorVer: number;
+  fbidToPk?: Record<string, string>;
+  users?: Array<{ pk: string; username: string; full_name: string; profile_pic_url: string }>;
+  items: any[];
+  updatedAt: number;
+}
+
+export interface FeedPost {
+  author: string;
+  caption: string;
+  likesText: string;
+  hasVideo: boolean;
+  /** Instagram shortcode from the post link, used to dedupe and deep-link. */
+  code?: string;
+  /** True when the post carried a Sponsored / Paid partnership label. */
+  sponsored?: boolean;
+}
+
+export interface FeedScanRecord {
+  posts: FeedPost[];
+  scrolls: number;
+  scannedAt: number;
+  /** Wall-clock time the native scanner took, when it reported one. */
+  tookMs?: number;
+  score: import('../lib/feedScoring').FeedScore;
+}
+
+export interface CommentSample {
+  author: string;
+  text: string;
+  likes: number;
+}
+
+/**
+ * Result of reading comment sections on the viewer's own recent posts. Instagram
+ * exposes no all-time "likes on my comments" total, so this only covers the
+ * posts the app was allowed to open.
+ */
+export interface CommentCheckRecord {
+  scannedAt: number;
+  viewer: string;
+  mode?: 'activity' | 'posts';
+  postsRead: number;
+  commentSectionsRead: number;
+  commentsRead: number;
+  ownComments: number;
+  ownCommentLikes: number;
+  ownTopComment: CommentSample | null;
+  topComments: CommentSample[];
+  medianCommentLikes: number | null;
+  posts: Array<{ code: string; author: string; commentCount: number; likeCount: number }>;
 }
 
 export interface AccountVault {
@@ -101,6 +162,20 @@ export interface AccountVault {
   source: 'demo' | 'json_import' | 'live_session';
   updatedAt: number;
   detectedViewerName?: string;
+  /** Signed-in user's own profile picture (proxied), shown in the header. */
+  viewerAvatar?: string;
+  /** How many inbox threads have been pulled into this vault so far. */
+  scanOffset?: number;
+  /** Total threads Instagram returned for this inbox, when known. */
+  totalThreads?: number;
+  /** True while Instagram still has conversations we have not loaded yet. */
+  hasMoreThreads?: boolean;
+  /** When an automatic reel scan last ran, used to space scans out. */
+  lastScanAt?: number;
+  /** Last feed check result (rating + the posts it read). */
+  feedScan?: FeedScanRecord | null;
+  /** Last comment-likes check on the viewer's own recent posts. */
+  commentCheck?: CommentCheckRecord | null;
   friends: FriendDossier[];
 }
 

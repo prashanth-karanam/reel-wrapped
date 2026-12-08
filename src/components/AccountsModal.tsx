@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowLeft, Download, LogIn, Trash2, Upload, X } from 'lucide-react';
 import type { AccountVault } from '../types/reel';
 import { formatNum } from '../lib/telemetry';
@@ -14,6 +14,8 @@ interface AccountsModalProps {
   onExportActiveJson: () => void;
   onTriggerImport: () => void;
   onInstagramLoginSuccess: (payload: InstagramAuthSuccessPayload) => Promise<void>;
+  /** Open straight on the sign-in step (used by the session-expired prompt). */
+  startInLogin?: boolean;
   onClose: () => void;
 }
 
@@ -27,9 +29,14 @@ export function AccountsModal({
   onExportActiveJson,
   onTriggerImport,
   onInstagramLoginSuccess,
+  startInLogin = false,
   onClose,
 }: AccountsModalProps) {
   const [showLogin, setShowLogin] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) setShowLogin(startInLogin);
+  }, [isOpen, startInLogin]);
 
   if (!isOpen) return null;
 

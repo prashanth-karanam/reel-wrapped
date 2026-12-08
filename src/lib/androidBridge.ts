@@ -5,28 +5,48 @@ import {
   parseTimestampMs,
 } from './directInboxParser';
 import {
+  androidGraphQLMessagePageAsync,
   androidGraphQLThreadItems,
   androidGraphQLThreadItemsAsync,
   buildFriendsFromGraphQL,
+  callGraphQLAsync,
   FULL_HISTORY_PAGE_COUNT,
   INITIAL_PAGE_COUNT,
+  type ThreadArchiveBatch,
 } from './androidGraphql';
+import { loadThreadArchive, mergeLegacyItems, saveThreadArchive } from './vaultDb';
 
-  interface AndroidReelWrappedNative {
+interface AndroidReelWrappedNative {
   startOfficialInstagramLogin: () => void;
   cancelOfficialInstagramLogin?: () => void;
   getSavedInstagramCookies?: () => string;
   fetchInstagramApi: (apiPathAndQuery: string, cookieHeader: string) => string;
+  fetchInstagramApiBatch?: (pathsJson: string, cookieHeader: string) => string;
+  fetchInstagramApiBatchAsync?: (reqId: string, pathsJson: string, cookieHeader: string) => void;
   fetchInstagramGraphQL?: (
     friendlyName: string,
     docId: string,
     variablesJson: string,
     cookieHeader: string
   ) => string;
+  fetchInstagramGraphQLAsync?: (
+    reqId: string,
+    friendlyName: string,
+    docId: string,
+    variablesJson: string,
+    cookieHeader: string
+  ) => void;
+  fetchInstagramGraphQLBatchAsync?: (
+    reqId: string,
+    requestsJson: string,
+    cookieHeader: string
+  ) => void;
   getInstagramViewer?: (cookieHeader: string) => string;
   savePngDataUrl?: (dataUrl: string, filename: string) => boolean;
   /** Opens the native auto-scrolling feed reader. */
   startFeedScan?: () => void;
+  /** Opens a hidden background WebView on Your Activity -> Comments. */
+  startCommentsActivityScan?: () => void;
 }
 
 let loginInFlight = false;
@@ -35,6 +55,7 @@ declare global {
   interface Window {
     AndroidReelWrapped?: AndroidReelWrappedNative;
     __onAndroidInstagramLoginResult?: (payloadJson: string) => void;
+    __onAndroidCommentsScanResult?: (payloadJson: string) => void;
   }
 }
 
@@ -135,6 +156,109 @@ export function androidFetchDirectJson(
  * browser client itself calls — after resolving the username natively from the
  * signed-in inbox page. Best-effort: the header falls back to initials.
  */
+export async function androidFetchViewerProfileAsync(
+  rawCookie: string
+): Promise<{ username: string; avatarUrl: string; pk: string } | null> {
+  const parsedAuth = parseSessionCookieBasics(rawCookie);
+  if (!parsedAuth.sessionid) return null;
+
+  let username = '';
+  try {
+    username = String(
+      window.AndroidReelWrapped?.getInstagramViewer?.(parsedAuth.cookieHeader) || ''
+    ).trim();
+  } catch {
+    username = '';
+  }
+
+  // Prefer PolarisProfilePageContentQuery & PolarisProfilePostsQuery over REST
+  // web_profile_info because Instagram aggressively rate-limits REST with 429.
+  if (parsedAuth.dsUserId) {
+    try {
+      const res = await callGraphQLAsync(
+        'PolarisProfilePageContentQuery',
+        '29367295022924226',
+        {
+          enable_integrity_filters: true,
+          id: parsedAuth.dsUserId,
+          __relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider: true,
+          __relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider: true,
+          __relay_internal__pv__PolarisDSA16EntrypointEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
+        },
+        parsedAuth.cookieHeader
+      );
+      const user = res.json?.data?.user || res.json?.data?.xdt_api__v1__users__web_profile_info?.user || null;
+      if (user) {
+        const avatarUrl = String(
+          user.hd_profile_pic_url_info?.url ||
+            user.profile_pic_url_hd ||
+            user.profile_pic_url ||
+            ''
+        );
+        return {
+          username: String(user.username || username),
+          avatarUrl,
+          pk: String(user.pk || user.id || parsedAuth.dsUserId || ''),
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  if (username) {
+    try {
+      const res = await callGraphQLAsync(
+        'PolarisProfilePostsQuery',
+        '28799618243050172',
+        {
+          data: {
+            count: 6,
+            include_reel_media_seen_timestamp: true,
+            include_relationship_info: true,
+            latest_besties_reel_media: true,
+            latest_reel_media: true,
+          },
+          username,
+          __relay_internal__pv__PolarisProductTagIndicatorEnabledrelayprovider: true,
+          __relay_internal__pv__PolarisLinksInMediaEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider: true,
+          __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
+          __relay_internal__pv__PolarisSEOIsCrawlerrelayprovider: false,
+          __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
+          __relay_internal__pv__PolarisReelsRecoDebugOverlayEnabledrelayprovider: false,
+        },
+        parsedAuth.cookieHeader
+      );
+      const edges: any[] =
+        res.json?.data?.xdt_api__v1__feed__user_timeline_graphql_connection?.edges || [];
+      const user = edges[0]?.node?.user || null;
+      if (user) {
+        const avatarUrl = String(
+          user.hd_profile_pic_url_info?.url ||
+            user.profile_pic_url_hd ||
+            user.profile_pic_url ||
+            ''
+        );
+        return {
+          username: String(user.username || username),
+          avatarUrl,
+          pk: String(user.pk || user.id || parsedAuth.dsUserId || ''),
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  return androidFetchViewerProfile(rawCookie);
+}
+
 export function androidFetchViewerProfile(
   rawCookie: string
 ): { username: string; avatarUrl: string; pk: string } | null {
@@ -199,6 +323,10 @@ export interface AndroidScanOptions {
   threadLimit?: number;
   /** Skip the extra profile lookup when the avatar is already known. */
   skipViewerProfile?: boolean;
+  /** Optional message page size override for inbox slices. */
+  pageCount?: number;
+  /** Account key used to persist incremental raw items per thread in IndexedDB. */
+  accountKey?: string;
 }
 
 export interface AndroidScanSuccess {
@@ -230,24 +358,62 @@ export async function androidScanSession(
   let viewerAvatar = '';
   let profileUsername = '';
   if (!options?.skipViewerProfile) {
-    const profile = androidFetchViewerProfile(parsedAuth.cookieHeader);
+    const profile = await androidFetchViewerProfileAsync(parsedAuth.cookieHeader);
     profileUsername = profile?.username || '';
     viewerAvatar = profile?.avatarUrl
       ? `/api/ig/media-proxy?url=${encodeURIComponent(profile.avatarUrl)}`
       : '';
   }
 
+  const handleArchive = async (entry: ThreadArchiveBatch) => {
+    if (!options?.accountKey) return;
+    const acct = options.accountKey;
+    const existing = await loadThreadArchive(acct, entry.threadId);
+    const mergedItems = existing
+      ? mergeLegacyItems(existing.items, entry.items)
+      : entry.items;
+    const existingOldest = existing ? oldestItemTimestamp(existing.items) : Number.POSITIVE_INFINITY;
+    const entryOldest = oldestItemTimestamp(entry.items);
+    const entryIsOlder = Boolean(existing && entry.endCursor && entryOldest < existingOldest);
+    const keepExistingCursor = Boolean(
+      existing &&
+        existing.historyCursorVer === 2 &&
+        !entryIsOlder &&
+        (Boolean(existing.endCursor) || existing.items.length > entry.items.length)
+    );
+    const nextEndCursor = (keepExistingCursor ? existing?.endCursor : entry.endCursor) || null;
+    const nextHasOlder = keepExistingCursor ? Boolean(existing?.hasOlder) : entry.hasOlder;
+    await saveThreadArchive({
+      threadKey: `${acct}::${entry.threadId}`,
+      viewerPk: entry.viewerPk || existing?.viewerPk || parsedAuth.dsUserId,
+      slideThreadId: entry.slideThreadId || existing?.slideThreadId || entry.threadId,
+      endCursor: nextEndCursor,
+      hasOlder: nextHasOlder,
+      historyCursorVer: 2,
+      fbidToPk: { ...(existing?.fbidToPk || {}), ...entry.fbidToPk },
+      users: entry.users.length > 0 ? entry.users : existing?.users || [],
+      items: mergedItems,
+      updatedAt: Date.now(),
+    });
+    if (existing && (mergedItems.length > entry.items.length || keepExistingCursor)) {
+      return {
+        items: mergedItems,
+        oldestCursor: nextEndCursor,
+        hasOlder: nextHasOlder,
+      };
+    }
+  };
+
   // The web client reads DMs through GraphQL now; the REST routes below are kept
   // only as a fallback in case Instagram restores them for some accounts.
-  // maxPages >= 2 is the deep pass: pull every thread's messages instead of the
-  // newest page, which is what makes the totals keep counting up after login.
   const graphqlScan = await buildFriendsFromGraphQL(
     parsedAuth.cookieHeader,
     parsedAuth.dsUserId,
     onProgress,
     {
-      pageCount: maxPages >= 2 ? FULL_HISTORY_PAGE_COUNT : INITIAL_PAGE_COUNT,
+      pageCount: options?.pageCount ?? (maxPages >= 2 ? 350 : INITIAL_PAGE_COUNT),
       onPartial,
+      onThreadArchive: options?.accountKey ? handleArchive : undefined,
       threadOffset: options?.threadOffset,
       threadLimit: options?.threadLimit,
     }
@@ -311,54 +477,63 @@ export async function androidScanSession(
   };
 }
 
-export async function androidScanFriendDeep(
-  rawCookie: string,
-  friend: FriendDossier
-): Promise<{ ok: true; dossier: FriendDossier } | { ok: false; message: string }> {
-  const parsedAuth = parseSessionCookieBasics(rawCookie);
-  if (!parsedAuth.sessionid || !friend.threadId) {
-    return { ok: false, message: 'Missing session or thread ID.' };
+function oldestItemTimestamp(items: any[]): number {
+  let oldest = Number.POSITIVE_INFINITY;
+  for (const it of items) {
+    const ts = Number(it?.timestamp || 0);
+    if (ts > 0 && ts < oldest) oldest = ts;
   }
+  return oldest;
+}
 
-  const requestedCount = (() => {
-    const parsed = Number(friend.oldestCursor || 0);
-    return Number.isFinite(parsed) && parsed > FULL_HISTORY_PAGE_COUNT
-      ? Math.floor(parsed)
-      : FULL_HISTORY_PAGE_COUNT * 3;
-  })();
-
-  const graphqlThread = await androidGraphQLThreadItemsAsync(
-    parsedAuth.cookieHeader,
-    friend.threadId,
-    requestedCount
-  );
-  if (!graphqlThread) {
-    return { ok: false, message: 'Could not load older messages from Instagram.' };
+function formatOldestDate(items: any[]): string {
+  const ts = oldestItemTimestamp(items);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  try {
+    return new Date(ts).toISOString().slice(0, 10);
+  } catch {
+    return '';
   }
+}
 
-  const viewerPk = graphqlThread.viewerPk || parsedAuth.dsUserId;
+export interface FriendDeepProgress {
+  stepsDone: number;
+  itemsCount: number;
+  oldestDate: string;
+}
+
+export interface FriendDeepOptions {
+  /** Maximum cursor pages to fetch in this invocation (defaults to scanning until true end). */
+  maxCursorSteps?: number;
+  /** Emits an updated dossier incrementally as pages stream in. */
+  onProgress?: (dossier: FriendDossier, meta: FriendDeepProgress) => void | Promise<void>;
+  /** Checked between requests so the caller can pause cleanly without losing progress. */
+  shouldStop?: () => boolean;
+}
+
+async function rebuildFriendFromArchive(
+  threadId: string,
+  friend: FriendDossier,
+  usersForBuild: any[],
+  accumulatedItems: any[],
+  cursor: string | null,
+  hasOlder: boolean,
+  viewerPk: string,
+  slideThreadId: string
+): Promise<FriendDossier | null> {
   const built = await buildFriendsFromDirectInbox(
     {
       viewer: { pk: viewerPk, username: 'instagram_user' },
       inbox: {
         threads: [
           {
-            thread_id: friend.threadId,
+            thread_id: threadId,
             thread_title: friend.isGroup ? friend.name : '',
             is_group: friend.isGroup,
-            users: friend.isGroup
-              ? friend.participants.map((p) => ({ full_name: p, username: p }))
-              : [
-                  {
-                    pk: '',
-                    username: friend.handle.replace(/^@/, ''),
-                    full_name: friend.name,
-                    profile_pic_url: '',
-                  },
-                ],
-            items: graphqlThread.items,
-            oldest_cursor: graphqlThread.nextPageCount ? String(graphqlThread.nextPageCount) : null,
-            has_older: graphqlThread.hasOlder,
+            users: usersForBuild,
+            items: accumulatedItems,
+            oldest_cursor: cursor,
+            has_older: hasOlder,
           },
         ],
       },
@@ -367,23 +542,259 @@ export async function androidScanFriendDeep(
     0,
     async () => ({ status: 0, json: null })
   );
-
   const rebuilt = built.friends[0];
+  if (!rebuilt) return null;
+  return {
+    ...rebuilt,
+    id: friend.id,
+    name: friend.name,
+    handle: friend.handle,
+    avatar: friend.avatar || rebuilt.avatar,
+    participants: friend.participants.length > 0 ? friend.participants : rebuilt.participants,
+    slideThreadId,
+    historyCursorVer: 2,
+    scanComplete: !hasOlder,
+    aiAnalysis: friend.aiAnalysis ?? null,
+  };
+}
+
+export async function androidScanFriendDeep(
+  rawCookie: string,
+  friend: FriendDossier,
+  accountKey?: string,
+  options?: FriendDeepOptions
+): Promise<{ ok: true; dossier: FriendDossier; interrupted?: boolean } | { ok: false; message: string }> {
+  const parsedAuth = parseSessionCookieBasics(rawCookie);
+  if (!parsedAuth.sessionid || !friend.threadId) {
+    return { ok: false, message: 'Missing session or thread ID.' };
+  }
+
+  const threadId = friend.threadId;
+  const archive = accountKey ? await loadThreadArchive(accountKey, threadId) : null;
+  let accumulatedItems: any[] = archive?.items ? [...archive.items] : [];
+  let fbidToPk: Record<string, string> = { ...(archive?.fbidToPk || {}) };
+  let slideThreadId = friend.slideThreadId || archive?.slideThreadId || threadId;
+  let viewerPk = archive?.viewerPk || parsedAuth.dsUserId;
+
+  const friendCursor =
+    friend.oldestCursor && !/^\d+$/.test(friend.oldestCursor) ? friend.oldestCursor : null;
+  let cursor: string | null = archive?.endCursor || friendCursor || null;
+  let hasOlder = true;
+  let anySucceeded = false;
+  let interrupted = false;
+
+  const initialCount = accumulatedItems.length;
+  const usersForBuild =
+    archive?.users && archive.users.length > 0
+      ? archive.users
+      : friend.isGroup
+      ? friend.participants.map((p) => ({ pk: '', full_name: p, username: p, profile_pic_url: '' }))
+      : [
+          {
+            pk: '',
+            username: friend.handle.replace(/^@/, ''),
+            full_name: friend.name,
+            profile_pic_url: '',
+          },
+        ];
+
+  const persistCheckpoint = async () => {
+    if (!accountKey) return;
+    await saveThreadArchive({
+      threadKey: `${accountKey}::${threadId}`,
+      viewerPk,
+      slideThreadId,
+      endCursor: cursor,
+      hasOlder,
+      historyCursorVer: 2,
+      fbidToPk,
+      users: usersForBuild,
+      items: accumulatedItems,
+      updatedAt: Date.now(),
+    });
+  };
+
+  let lastEmittedLen = initialCount;
+  const emitProgress = async (stepsDone: number, force = false) => {
+    if (!options?.onProgress) return;
+    if (!force && accumulatedItems.length === lastEmittedLen) return;
+    const partial = await rebuildFriendFromArchive(
+      threadId,
+      friend,
+      usersForBuild,
+      accumulatedItems,
+      cursor,
+      hasOlder,
+      viewerPk,
+      slideThreadId
+    );
+    if (!partial) return;
+    lastEmittedLen = accumulatedItems.length;
+    await options.onProgress(partial, {
+      stepsDone,
+      itemsCount: accumulatedItems.length,
+      oldestDate: formatOldestDate(accumulatedItems),
+    });
+  };
+
+  // Pull a single <=3,000-message IGDThreadDetailQuery jump only when no cursor exists
+  // or the local archive is still below 2,400 messages (4,000+ often triggers HTTP 500s).
+  // Beyond 2,400 messages, IGDMessageListOffMsysQuery advances cleanly step by step.
+  const targetJumpCount = Math.min(3000, Math.max(2500, accumulatedItems.length + 1500));
+  if ((!cursor || accumulatedItems.length < 2400) && !options?.shouldStop?.()) {
+    const jump = await androidGraphQLThreadItemsAsync(
+      parsedAuth.cookieHeader,
+      threadId,
+      targetJumpCount
+    );
+    if (jump) {
+      anySucceeded = true;
+      viewerPk = jump.viewerPk || viewerPk;
+      slideThreadId = jump.slideThreadId || slideThreadId;
+      fbidToPk = { ...fbidToPk, ...jump.fbidToPk };
+      const prevOldest = oldestItemTimestamp(accumulatedItems);
+      const jumpOldest = oldestItemTimestamp(jump.items);
+      accumulatedItems = mergeLegacyItems(accumulatedItems, jump.items);
+      if (jump.endCursor && (!cursor || jumpOldest < prevOldest)) {
+        cursor = jump.endCursor;
+        hasOlder = jump.hasOlder;
+      }
+      await persistCheckpoint();
+      await emitProgress(0, true);
+    }
+  }
+
+  // Advance backward via IGDMessageListOffMsysQuery until the true end of the conversation
+  // (or until maxCursorSteps / user stop / repeated transient network failures).
+  const maxSteps = options?.maxCursorSteps ?? 5000;
+  let stepsRun = 0;
+  const seenCursors = new Set<string>();
+  if (cursor) seenCursors.add(cursor);
+
+  for (let step = 0; step < maxSteps && hasOlder && cursor; step++) {
+    if (options?.shouldStop?.()) {
+      interrupted = true;
+      break;
+    }
+    if (step > 0 || anySucceeded) {
+      await new Promise((resolve) => setTimeout(resolve, 75 + Math.floor(Math.random() * 65)));
+    }
+    if (options?.shouldStop?.()) {
+      interrupted = true;
+      break;
+    }
+
+    let page = await androidGraphQLMessagePageAsync(
+      parsedAuth.cookieHeader,
+      slideThreadId,
+      cursor,
+      200,
+      viewerPk,
+      threadId,
+      fbidToPk
+    );
+    for (let retry = 0; !page && retry < 2 && !options?.shouldStop?.(); retry++) {
+      await new Promise((resolve) => setTimeout(resolve, 800 * (retry + 1)));
+      page = await androidGraphQLMessagePageAsync(
+        parsedAuth.cookieHeader,
+        slideThreadId,
+        cursor,
+        200,
+        viewerPk,
+        threadId,
+        fbidToPk
+      );
+    }
+    if (!page) {
+      // Transient failure or server backoff: keep hasOlder=true and preserve cursor.
+      interrupted = true;
+      hasOlder = true;
+      break;
+    }
+
+    stepsRun += 1;
+    anySucceeded = true;
+    viewerPk = page.viewerPk || viewerPk;
+    slideThreadId = page.slideThreadId || slideThreadId;
+    fbidToPk = { ...fbidToPk, ...page.fbidToPk };
+
+    accumulatedItems = mergeLegacyItems(accumulatedItems, page.items);
+    const nextCursor = page.endCursor;
+    const repeatedCursor = Boolean(nextCursor && seenCursors.has(nextCursor));
+    if (nextCursor && !repeatedCursor) {
+      seenCursors.add(nextCursor);
+    }
+    cursor = repeatedCursor ? null : nextCursor;
+    hasOlder = Boolean(page.hasOlder && cursor && !repeatedCursor && page.rawEdgeCount > 0);
+
+    if (stepsRun % 2 === 0 || !hasOlder) {
+      await emitProgress(stepsRun, !hasOlder);
+    }
+    if (stepsRun % 6 === 0) {
+      await persistCheckpoint();
+    }
+  }
+
+  // Fallback to legacy pageCount escalation only when there was no cursor progress yet.
+  if (!anySucceeded && !options?.shouldStop?.() && (!cursor || accumulatedItems.length < 2400)) {
+    const requestedCount = (() => {
+      const parsed = Number(friend.oldestCursor || 0);
+      return Number.isFinite(parsed) && parsed > FULL_HISTORY_PAGE_COUNT
+        ? Math.floor(parsed)
+        : FULL_HISTORY_PAGE_COUNT * 3;
+    })();
+    const fallback = await androidGraphQLThreadItemsAsync(
+      parsedAuth.cookieHeader,
+      threadId,
+      requestedCount
+    );
+    if (!fallback) {
+      return { ok: false, message: 'Could not load older messages from Instagram.' };
+    }
+    anySucceeded = true;
+    interrupted = false;
+    viewerPk = fallback.viewerPk || viewerPk;
+    slideThreadId = fallback.slideThreadId || slideThreadId;
+    fbidToPk = { ...fbidToPk, ...fallback.fbidToPk };
+    const prevOldest = oldestItemTimestamp(accumulatedItems);
+    const fallbackOldest = oldestItemTimestamp(fallback.items);
+    accumulatedItems = mergeLegacyItems(accumulatedItems, fallback.items);
+    if (!cursor || fallbackOldest < prevOldest) {
+      cursor = fallback.endCursor || (fallback.nextPageCount ? String(fallback.nextPageCount) : null);
+      hasOlder = fallback.hasOlder;
+    }
+  } else if (!anySucceeded && !options?.shouldStop?.()) {
+    return {
+      ok: false,
+      message: 'Instagram temporarily paused message loading. Your progress is safe — tap Scan More to continue.',
+    };
+  }
+
+  const oldestIso = formatOldestDate(accumulatedItems) || '-';
+  (window as any).AndroidBridge?.logDiag?.(
+    `[RW] deep=${threadId} items=${initialCount}->${accumulatedItems.length} steps=${stepsRun} hasOlder=${hasOlder} interrupted=${interrupted} oldest=${oldestIso}`
+  );
+
+  await persistCheckpoint();
+
+  const rebuilt = await rebuildFriendFromArchive(
+    threadId,
+    friend,
+    usersForBuild,
+    accumulatedItems,
+    cursor,
+    hasOlder,
+    viewerPk,
+    slideThreadId
+  );
   if (!rebuilt) {
     return { ok: false, message: 'No messages returned for this thread.' };
   }
 
   return {
     ok: true,
-    dossier: {
-      ...rebuilt,
-      id: friend.id,
-      name: friend.name,
-      handle: friend.handle,
-      avatar: friend.avatar || rebuilt.avatar,
-      participants: friend.participants.length > 0 ? friend.participants : rebuilt.participants,
-      aiAnalysis: friend.aiAnalysis ?? null,
-    },
+    dossier: rebuilt,
+    interrupted,
   };
 }
 
