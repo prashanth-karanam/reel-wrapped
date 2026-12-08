@@ -6,6 +6,7 @@ import {
 } from './directInboxParser';
 import {
   androidGraphQLThreadItems,
+  androidGraphQLThreadItemsAsync,
   buildFriendsFromGraphQL,
   FULL_HISTORY_PAGE_COUNT,
   INITIAL_PAGE_COUNT,
@@ -14,6 +15,7 @@ import {
   interface AndroidReelWrappedNative {
   startOfficialInstagramLogin: () => void;
   cancelOfficialInstagramLogin?: () => void;
+  getSavedInstagramCookies?: () => string;
   fetchInstagramApi: (apiPathAndQuery: string, cookieHeader: string) => string;
   fetchInstagramGraphQL?: (
     friendlyName: string,
@@ -38,6 +40,14 @@ declare global {
 
 export function isAndroidApp(): boolean {
   return typeof window !== 'undefined' && Boolean(window.AndroidReelWrapped);
+}
+
+export function getAndroidSavedCookies(): string {
+  try {
+    return String(window.AndroidReelWrapped?.getSavedInstagramCookies?.() || '').trim();
+  } catch {
+    return '';
+  }
 }
 
 function parseSessionCookieBasics(rawInput: string): {
@@ -317,7 +327,7 @@ export async function androidScanFriendDeep(
       : FULL_HISTORY_PAGE_COUNT * 3;
   })();
 
-  const graphqlThread = androidGraphQLThreadItems(
+  const graphqlThread = await androidGraphQLThreadItemsAsync(
     parsedAuth.cookieHeader,
     friend.threadId,
     requestedCount

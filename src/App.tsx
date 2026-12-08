@@ -47,6 +47,7 @@ import {
   androidScanFriendDeep,
   androidScanSession,
   androidScanThread,
+  getAndroidSavedCookies,
   isAndroidApp,
 } from './lib/androidBridge';
 
@@ -536,9 +537,18 @@ export default function App() {
     }
   };
 
+  const resolveActiveCookie = (accountKey: string): string => {
+    let cookie = getSessionCookieForAccount(accountKey);
+    if (!cookie && isAndroidApp()) {
+      cookie = getAndroidSavedCookies();
+      if (cookie) saveSessionCookieForAccount(accountKey, cookie);
+    }
+    return cookie;
+  };
+
   const handleScanMore = async (friend: FriendDossier) => {
     if (!activeVault || !friend.threadId || !friend.oldestCursor) return;
-    const cookie = getSessionCookieForAccount(activeVault.accountKey);
+    const cookie = resolveActiveCookie(activeVault.accountKey);
     if (!cookie) {
       setSessionIssue(
         'Your Instagram session expired, so older messages cannot be loaded. Sign in again to keep scanning.'
@@ -683,7 +693,7 @@ export default function App() {
   const handleScanMoreReels = () => {
     // Never start a scan from a stray tap while the tour is covering the app.
     if (!activeVault || isScanningReels || isTutorialOpen) return;
-    const cookie = getSessionCookieForAccount(activeVault.accountKey);
+    const cookie = resolveActiveCookie(activeVault.accountKey);
     if (!cookie) {
       setSessionIssue(
         'Your Instagram session is no longer in memory, so the reel scan cannot continue. Sign in again to keep loading your reels — the data already saved on this device is safe.'
@@ -744,7 +754,11 @@ export default function App() {
   /** Reads comment sections on the viewer's recent posts and saves the likes. */
   const handleScanComments = async () => {
     if (!activeVault || isScanningComments) return;
-    const cookie = getSessionCookieForAccount(activeVault.accountKey);
+    let cookie = getSessionCookieForAccount(activeVault.accountKey);
+    if (!cookie && isAndroidApp()) {
+      cookie = getAndroidSavedCookies();
+      if (cookie) saveSessionCookieForAccount(activeVault.accountKey, cookie);
+    }
     if (!cookie) {
       setCommentError('Your Instagram session is no longer in memory. Sign in again to read comments.');
       setSessionIssue(
@@ -756,7 +770,7 @@ export default function App() {
     setCommentError(null);
     setIsScanningComments(true);
     try {
-      const res = androidScanComments(cookie);
+      const res = androidScanComments(cookie, activeVault.detectedViewerName || activeVault.username);
       if (!res.ok) {
         if (res.loginRequired) {
           setSessionIssue(`${res.message} Sign in again and the comment check will work.`);
@@ -793,7 +807,7 @@ export default function App() {
     if (autoScanRef.current === vault.accountKey) return;
     // Reopening the app should not start another sweep straight away.
     if (Date.now() - (vault.lastScanAt || 0) < AUTO_SCAN_COOLDOWN_MS) return;
-    const cookie = getSessionCookieForAccount(vault.accountKey);
+    const cookie = resolveActiveCookie(vault.accountKey);
     if (!cookie) return;
     autoScanRef.current = vault.accountKey;
     void scanReelsDeep(vault.accountKey, cookie);

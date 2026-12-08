@@ -50,7 +50,61 @@ interface GraphQLBridge {
     variablesJson: string,
     cookieHeader: string
   ) => string;
+  fetchInstagramGraphQLAsync?: (
+    reqId: string,
+    friendlyName: string,
+    docId: string,
+    variablesJson: string,
+    cookieHeader: string
+  ) => void;
+  fetchInstagramGraphQLBatchAsync?: (
+    reqId: string,
+    requestsJson: string,
+    cookieHeader: string
+  ) => void;
   getInstagramViewer?: (cookieHeader: string) => string;
+}
+
+const pendingAsyncCalls = new Map<string, (payload: string) => void>();
+let asyncSeq = 0;
+
+function ensureAsyncReceiver(): void {
+  if (typeof window === 'undefined') return;
+  const w = window as any;
+  if (!w.__onAndroidAsyncResult) {
+    w.__onAndroidAsyncResult = (reqId: string, payload: string) => {
+      const resolver = pendingAsyncCalls.get(reqId);
+      if (resolver) {
+        pendingAsyncCalls.delete(reqId);
+        resolver(payload);
+      }
+    };
+  }
+}
+
+function invokeBridgeAsync(
+  invoker: (reqId: string) => void,
+  timeoutMs: number = 35_000
+): Promise<string> {
+  ensureAsyncReceiver();
+  const reqId = `rw_${++asyncSeq}_${Date.now()}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingAsyncCalls.delete(reqId);
+      resolve('');
+    }, timeoutMs);
+    pendingAsyncCalls.set(reqId, (payload: string) => {
+      clearTimeout(timer);
+      resolve(payload);
+    });
+    try {
+      invoker(reqId);
+    } catch {
+      clearTimeout(timer);
+      pendingAsyncCalls.delete(reqId);
+      resolve('');
+    }
+  });
 }
 
 function bridge(): GraphQLBridge | undefined {
@@ -227,6 +281,89 @@ export function androidGraphQLThreadItems(
   };
 }
 
+export async function androidGraphQLThreadItemsAsync(
+  cookieHeader: string,
+  threadFbid: string,
+  pageCount = 20
+): Promise<{
+  items: any[];
+  viewerPk: string;
+  rawEdgeCount: number;
+  hasOlder: boolean;
+  nextPageCount: number | null;
+} | null> {
+  const b = bridge();
+  if (b?.fetchInstagramGraphQLAsync) {
+    const vars = JSON.stringify(threadVariables(threadFbid, pageCount));
+    const raw = await invokeBridgeAsync((reqId) =>
+      b.fetchInstagramGraphQLAsync!(reqId, THREAD_OPERATION, THREAD_DOC_ID, vars, cookieHeader)
+    );
+    try {
+      const outer = JSON.parse(raw || '{}');
+      const parsed = outer.body ? JSON.parse(outer.body) : null;
+      if (parsed?.data) {
+        const detail = threadItemsFromDetail(parsed);
+        const { hasOlder, nextPageCount } = computeHasMoreHistory(
+          detail.rawEdgeCount,
+          pageCount,
+          detail.hasPreviousPage
+        );
+        return {
+          items: detail.items,
+          viewerPk: detail.viewerPk,
+          rawEdgeCount: detail.rawEdgeCount,
+          hasOlder,
+          nextPageCount,
+        };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  return androidGraphQLThreadItems(cookieHeader, threadFbid, pageCount);
+}
+
+/** Fetches every thread detail through one parallel native batch without blocking the JS thread. */
+async function fetchThreadDetailsAsync(
+  cookieHeader: string,
+  threads: GraphQLThread[],
+  pageCount: number
+): Promise<(any | null)[]> {
+  const b = bridge() as
+    | (GraphQLBridge & { fetchInstagramGraphQLBatch?: (requestsJson: string, cookieHeader: string) => string })
+    | undefined;
+  const payload = JSON.stringify(
+    threads.map((t) => ({
+      op: THREAD_OPERATION,
+      docId: THREAD_DOC_ID,
+      variables: threadVariables(t.fbid, pageCount),
+    }))
+  );
+
+  if (b?.fetchInstagramGraphQLBatchAsync) {
+    try {
+      const rawStr = await invokeBridgeAsync((reqId) =>
+        b.fetchInstagramGraphQLBatchAsync!(reqId, payload, cookieHeader)
+      );
+      const raw = JSON.parse(rawStr || '{}');
+      const results: any[] = Array.isArray(raw?.results) ? raw.results : [];
+      if (results.length === threads.length) {
+        return results.map((r) => {
+          try {
+            return r?.body ? JSON.parse(r.body) : null;
+          } catch {
+            return null;
+          }
+        });
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return fetchThreadDetails(cookieHeader, threads, pageCount);
+}
+
 /** Fetches every thread detail through one parallel native batch. */
 function fetchThreadDetails(
   cookieHeader: string,
@@ -379,7 +516,7 @@ export async function buildFriendsFromGraphQL(
 
   for (let start = 0; start < threads.length; start += chunkSize) {
     const chunk = threads.slice(start, start + chunkSize);
-    const details = fetchThreadDetails(cookieHeader, chunk, pageCount);
+    const details = await fetchThreadDetailsAsync(cookieHeader, chunk, pageCount);
     const chunkWithItems: any[] = [];
     chunk.forEach((thread, index) => {
       const parsed = threadItemsFromDetail(details[index] || {});
