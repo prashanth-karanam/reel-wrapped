@@ -377,6 +377,11 @@ export default function App() {
       // without racing against IndexedDB writes.
       let mergeChain = Promise.resolve();
       const applyPartialSwarm = (partialFriends: FriendDossier[]) => {
+        setActiveVault((prev) => {
+          if (!prev || prev.accountKey !== accountKey) return prev;
+          const merged = mergeFriendLists(prev.friends, partialFriends);
+          return { ...prev, friends: merged, updatedAt: Date.now() };
+        });
         mergeChain = mergeChain
           .then(async () => {
             const current = (await loadAccountVault(accountKey)) || null;
@@ -391,7 +396,6 @@ export default function App() {
               updatedAt: Date.now(),
             };
             await saveAccountVault(nextVault);
-            setActiveVault((prev) => (prev && prev.accountKey === accountKey ? nextVault : prev));
           })
           .catch(() => {});
       };
@@ -515,6 +519,7 @@ export default function App() {
     if (payload.sessionCookie) {
       saveSessionCookieForAccount(accountKey, payload.sessionCookie);
     }
+    const isInitialAndroidPreview = isAndroidApp();
     const vault: AccountVault = {
       accountKey,
       username: `@${username}`,
@@ -522,9 +527,11 @@ export default function App() {
       updatedAt: Date.now(),
       detectedViewerName: username,
       viewerAvatar: payload.viewerAvatar || '',
-      scanOffset: payload.nextOffset ?? payload.friends.length,
+      // Initial Android login only loads a 20-message preview per thread, so deep scan
+      // must start from offset 0 to read full history for the top chats too.
+      scanOffset: isInitialAndroidPreview ? 0 : (payload.nextOffset ?? payload.friends.length),
       totalThreads: payload.totalThreads ?? payload.friends.length,
-      hasMoreThreads: payload.hasMoreThreads ?? payload.friends.length > 0,
+      hasMoreThreads: isInitialAndroidPreview ? true : (payload.hasMoreThreads ?? payload.friends.length > 0),
       friends: payload.friends,
     };
     await persistAndActivateVault(vault);
@@ -772,11 +779,7 @@ export default function App() {
     try {
       const res = androidScanComments(cookie, activeVault.detectedViewerName || activeVault.username);
       if (!res.ok) {
-        if (res.loginRequired) {
-          setSessionIssue(`${res.message} Sign in again and the comment check will work.`);
-        } else {
-          setCommentError(res.message);
-        }
+        setCommentError(res.message);
         return;
       }
 

@@ -21,7 +21,7 @@ export const INITIAL_PAGE_COUNT = 20;
  * passes start at 1500 and escalate up to MAX_GRAPHQL_PAGE_COUNT when a thread
  * hits the requested edge limit.
  */
-export const FULL_HISTORY_PAGE_COUNT = 1500;
+export const FULL_HISTORY_PAGE_COUNT = 1000;
 export const MAX_GRAPHQL_PAGE_COUNT = 25000;
 
 export function computeHasMoreHistory(

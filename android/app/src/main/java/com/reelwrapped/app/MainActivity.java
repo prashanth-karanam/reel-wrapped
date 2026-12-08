@@ -33,6 +33,7 @@ import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.widget.FrameLayout;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -1343,6 +1344,28 @@ public class MainActivity extends Activity {
         final int maxScrolls = 16;
         final long startedAt = System.currentTimeMillis();
 
+        final FrameLayout contentFrame = new FrameLayout(this);
+        final LinearLayout overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.VERTICAL);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setBackgroundColor(Color.WHITE);
+        overlay.setPadding(64, 64, 64, 64);
+
+        final TextView overlayTitle = new TextView(this);
+        overlayTitle.setText("Analyzing Your Reels Feed");
+        overlayTitle.setTextSize(18);
+        overlayTitle.setTextColor(Color.parseColor("#0F172A"));
+        overlayTitle.setGravity(Gravity.CENTER);
+        overlay.addView(overlayTitle);
+
+        final TextView overlaySub = new TextView(this);
+        overlaySub.setText("Reading your recent Reels feed in the background…");
+        overlaySub.setTextSize(13);
+        overlaySub.setTextColor(Color.parseColor("#64748B"));
+        overlaySub.setGravity(Gravity.CENTER);
+        overlaySub.setPadding(0, 16, 0, 0);
+        overlay.addView(overlaySub);
+
         final Runnable poll = new Runnable() {
             @Override
             public void run() {
@@ -1358,14 +1381,15 @@ public class MainActivity extends Activity {
                                 count = -1;
                             }
                             if (count < 0) return;
-                            title.setText("Reading your feed… " + count + " posts");
+                            title.setText("Scanning Reels… " + count + " found");
+                            overlaySub.setText("Collected " + count + " reels so far…");
                             webView.evaluateJavascript(
-                                    "(function(){ if(!window.__rwFeed) return; if (window.__rwFeed.loginRequired) { window.RWFeed.finish(JSON.stringify({status:'login_required'})); return; } if (window.__rwFeed.items.length >= 60 || window.__rwFeed.scrolls >= " + maxScrolls + ") { window.RWFeed.finish(JSON.stringify({status:'ok', items: window.__rwFeed.items, scrolls: window.__rwFeed.scrolls, tookMs: Date.now() - window.__rwFeed.startedAt})); } })()",
+                                    "(function(){ if(!window.__rwFeed) return; if (window.__rwFeed.loginRequired) { window.RWFeed.finish(JSON.stringify({status:'login_required'})); return; } if (window.__rwFeed.items.length >= 25 || window.__rwFeed.scrolls >= " + maxScrolls + ") { window.RWFeed.finish(JSON.stringify({status:'ok', items: window.__rwFeed.items, scrolls: window.__rwFeed.scrolls, tookMs: Date.now() - window.__rwFeed.startedAt})); } })()",
                                     null
                             );
                         }
                 );
-                handler.postDelayed(this, 900);
+                handler.postDelayed(this, 850);
             }
         };
 
@@ -1393,7 +1417,7 @@ public class MainActivity extends Activity {
             // Free the feed page: otherwise Instagram keeps running (and holding
             // its session) behind the app after the dialog is gone.
             if (feedWebView != null) {
-                root.removeView(feedWebView);
+                contentFrame.removeView(feedWebView);
                 feedWebView.destroy();
                 feedWebView = null;
             }
@@ -1444,7 +1468,9 @@ public class MainActivity extends Activity {
         });
 
         root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(webView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentFrame.addView(webView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentFrame.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(contentFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         dialog.setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         dialog.show();
         // Overall watchdog: also covers a page that never fires onPageFinished.
