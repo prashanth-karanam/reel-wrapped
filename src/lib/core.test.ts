@@ -5,6 +5,7 @@ import nacl from 'tweetnacl';
 import sealedbox from 'tweetnacl-sealedbox-js';
 import { strToU8, zipSync } from 'fflate';
 import { decodeIgMojibake, extractReelShortcode, getInitials } from './mojibake';
+import { gradeFor, parseLikes, scoreFeed } from './feedScoring';
 import {
   aggregateGlobalStats,
   computeNightScore,
@@ -32,6 +33,7 @@ import {
   findInstalledChromiumBrowser,
   isLoopbackIp,
 } from './browserAuth';
+import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
   assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
@@ -370,4 +372,131 @@ test('isLoopbackIp and findInstalledChromiumBrowser validate environment safely'
     fileExists: (p) => p === '/custom/chrome',
   });
   assert.equal(detectedCustom?.executablePath, '/custom/chrome');
+});
+
+test('parseLikes understands K/M suffixes, separators and junk', () => {
+  assert.equal(parseLikes('12.3K'), 12300);
+  assert.equal(parseLikes('1,234'), 1234);
+  assert.equal(parseLikes('2M'), 2000000);
+  assert.equal(parseLikes('987'), 987);
+  assert.equal(parseLikes(''), null);
+  assert.equal(parseLikes('liked by you'), null);
+});
+
+test('scoreFeed rewards a varied feed and flags a monotone one', () => {
+  const varied = Array.from({ length: 20 }, (_, i) => ({
+    author: `creator${i}`,
+    caption: `post ${i}`,
+    likesText: '5K',
+    hasVideo: i % 2 === 0,
+  }));
+  const good = scoreFeed(varied);
+  assert.equal(good.sampleSize, 20);
+  assert.equal(good.uniqueAuthors, 20);
+  assert.equal(good.medianLikes, 5000);
+  assert.ok(good.variety > 90);
+  assert.ok(good.balance > 95);
+  assert.ok(good.overall >= 80);
+  assert.equal(good.grade, gradeFor(good.overall));
+  assert.equal(good.confidence, 'high');
+
+  const monotone = Array.from({ length: 20 }, () => ({
+    author: 'repost_account',
+    caption: 'same thing',
+    likesText: '',
+    hasVideo: true,
+  }));
+  const bad = scoreFeed(monotone);
+  assert.equal(bad.uniqueAuthors, 1);
+  assert.equal(bad.topAuthorShare, 1);
+  assert.equal(bad.medianLikes, null);
+  assert.ok(bad.overall < good.overall);
+  assert.ok(bad.recommendations.length > 0);
+});
+
+test('scoreFeed does not punish a feed just because like counts are hidden', () => {
+  const posts = Array.from({ length: 20 }, (_, i) => ({
+    author: `creator${i}`,
+    caption: `post ${i}`,
+    likesText: '',
+    hasVideo: i % 2 === 0,
+  }));
+  const hidden = scoreFeed(posts);
+  assert.equal(hidden.medianLikes, null);
+  assert.equal(hidden.engagement, 0);
+  assert.ok(hidden.overall >= 80);
+});
+
+test('scoreFeed buckets caption themes, spots ads and picks best/worst posts', () => {
+  const posts = [
+    { author: 'chef', caption: 'best biryani recipe ever', likesText: '9K', hasVideo: true },
+    { author: 'gym', caption: 'gym workout for legs', likesText: '1.2K', hasVideo: true },
+    { author: 'ad', caption: 'Sponsored: new sneakers', likesText: '12', hasVideo: false },
+    { author: 'chef', caption: 'another dessert recipe', likesText: '3K', hasVideo: false },
+  ];
+  const score = scoreFeed(posts);
+  assert.equal(score.themes[0].label, 'Food');
+  assert.equal(score.themes[0].count, 2);
+  assert.equal(score.sponsoredShare, 0.25);
+  assert.equal(score.bestPost?.author, 'chef');
+  assert.equal(score.bestPost?.likes, 9000);
+  assert.equal(score.worstPost?.likes, 12);
+  assert.ok(score.insights.some((insight) => insight.label === 'Ad-heavy feed'));
+});
+
+test('scoreFeed never produces NaN on an empty sample', () => {
+  const empty = scoreFeed([]);
+  assert.equal(empty.overall, 0);
+  assert.equal(empty.sampleSize, 0);
+  assert.equal(empty.grade, '—');
+  assert.ok(Number.isFinite(empty.variety));
+  assert.ok(Number.isFinite(empty.formatMix));
+  assert.ok(empty.recommendations.length > 0);
+});
+
+test('computeHasMoreHistory and threadItemsFromDetail detect capped threads and escalate cleanly', () => {
+  assert.deepEqual(computeHasMoreHistory(400, 1500, undefined), {
+    hasOlder: false,
+    nextPageCount: null,
+  });
+  assert.deepEqual(computeHasMoreHistory(1500, 1500, undefined), {
+    hasOlder: true,
+    nextPageCount: 4500,
+  });
+  assert.deepEqual(computeHasMoreHistory(4500, 4500, true), {
+    hasOlder: true,
+    nextPageCount: 13500,
+  });
+  assert.deepEqual(computeHasMoreHistory(1500, 1500, false), {
+    hasOlder: false,
+    nextPageCount: null,
+  });
+
+  const detail = threadItemsFromDetail({
+    data: {
+      get_slide_thread_nullable: {
+        as_ig_direct_thread: {
+          viewer: { id: '100' },
+          users: [{ id: '200', interop_messaging_user_fbid: 'fb200' }],
+          slide_messages: {
+            page_info: { has_previous_page: true },
+            edges: [
+              {
+                node: {
+                  id: 'm1',
+                  sender_fbid: 'fb200',
+                  timestamp_ms: 1730000000000,
+                  content_type: 'TEXT',
+                  text_body: 'hello',
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(detail.rawEdgeCount, 1);
+  assert.equal(detail.hasPreviousPage, true);
+  assert.equal(detail.items.length, 1);
 });

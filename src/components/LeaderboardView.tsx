@@ -1,4 +1,4 @@
-import { Search, Sparkles, ArrowRight, RefreshCw } from 'lucide-react';
+import { Search, Sparkles, ArrowRight, RefreshCw, ChevronDown, Loader2 } from 'lucide-react';
 import type { FilterType, FriendDossier, GlobalStats, SortField } from '../types/reel';
 import { formatNum } from '../lib/telemetry';
 import { Avatar } from './Avatar';
@@ -17,6 +17,17 @@ interface LeaderboardViewProps {
   onOpenWrappedStory: () => void;
   onScanMore?: (friend: FriendDossier) => Promise<void>;
   scanningFriendId: string | null;
+  /** Conversations already merged into this vault. */
+  conversationsLoaded?: number;
+  /** Total conversations Instagram returned for the inbox, when known. */
+  totalConversations?: number;
+  hasMoreThreads?: boolean;
+  /** Auto/deep reel scan currently running. */
+  isScanningReels?: boolean;
+  /** Live status line for the active scan swarm. */
+  scanStatusText?: string | null;
+  /** Kicks off (or resumes) the reel history scan. */
+  onScanMoreReels?: () => void;
 }
 
 const FILTER_OPTIONS: Array<{ id: FilterType; label: string }> = [
@@ -42,7 +53,19 @@ export function LeaderboardView({
   onOpenWrappedStory,
   onScanMore,
   scanningFriendId,
+  conversationsLoaded = 0,
+  totalConversations,
+  hasMoreThreads,
+  isScanningReels = false,
+  scanStatusText = null,
+  onScanMoreReels,
 }: LeaderboardViewProps) {
+  const knownTotal = Math.max(totalConversations ?? 0, conversationsLoaded);
+  const loadedPct =
+    knownTotal > 0 ? Math.min(100, Math.round((conversationsLoaded / knownTotal) * 100)) : 0;
+  const hasAnyOlderFriend = allFriends.some((f) => Boolean(f.hasOlder));
+  const allLoaded = hasMoreThreads === false && !hasAnyOlderFriend;
+
   return (
     <div className="space-y-6">
       {/* Summary KPI strip */}
@@ -94,6 +117,68 @@ export function LeaderboardView({
           </div>
         </div>
       </section>
+
+      {/* Reel archive: keeps filling in automatically, with a manual nudge */}
+      {onScanMoreReels && (
+        <section
+          data-tour="scan"
+          aria-label="Reel scan status"
+          className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3 sm:gap-4">
+            <div className="min-w-0 space-y-1">
+              <p className="text-xs font-medium text-slate-500">Reel archive</p>
+              <p className="text-sm sm:text-base font-display font-bold text-slate-900">
+                {formatNum(globalStats.totalReels)} reels scanned
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-500 leading-relaxed">
+                {isScanningReels
+                  ? scanStatusText ||
+                    `Scanning your history now — ${conversationsLoaded}${knownTotal ? ` of ${knownTotal}` : ''} conversations in. Totals update live as each batch finishes.`
+                  : allLoaded
+                    ? 'Every reel from the scanned inbox is counted. Tap “Scan again” whenever you want a fresh check for new reels.'
+                    : hasAnyOlderFriend
+                    ? 'Some long chats still have older history. Tap “Scan more reels” to dig deeper into older messages.'
+                    : 'Auto-scan paused. Tap “Scan more reels” a few more times — each tap digs deeper and pulls new reels, so you get your full data.'}
+              </p>
+            </div>
+
+            {/* Always tappable after a run: a scan can stop early or grow stale,
+                so the user can always ask for another pass. */}
+            <button
+              type="button"
+              disabled={isScanningReels}
+              onClick={() => onScanMoreReels()}
+              className="shrink-0 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
+            >
+              {isScanningReels ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : allLoaded ? (
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-300" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isScanningReels ? 'Scanning' : allLoaded ? 'Scan again' : 'Scan more reels'}
+              </span>
+            </button>
+          </div>
+
+          <div
+            className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={knownTotal || 0}
+            aria-valuenow={Math.min(conversationsLoaded, knownTotal)}
+            aria-label="Conversations scanned"
+          >
+            <div
+              className={`h-full brand-gradient ${isScanningReels ? 'animate-pulse' : 'transition-all duration-500'}`}
+              style={{ width: `${allLoaded ? 100 : totalConversations ? loadedPct : 40}%` }}
+            />
+          </div>
+        </section>
+      )}
 
       {/* Search, Segmented Filter & Sort Controls */}
       <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -164,7 +249,10 @@ export function LeaderboardView({
           </button>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
+        <div
+          data-tour="board"
+          className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden"
+        >
           {filteredFriends.map((f) => {
             const isScanning = scanningFriendId === f.id;
             return (

@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Database,
   Eye,
   Film,
+  HelpCircle,
   Image as ImageIcon,
+  LogIn,
+  Rss,
   Trophy,
   Upload,
 } from 'lucide-react';
@@ -32,10 +36,72 @@ import { StoryExporterView } from './components/StoryExporterView';
 import { SpectatorModal } from './components/SpectatorModal';
 import { WrappedStoryModal } from './components/WrappedStoryModal';
 import { AccountsModal } from './components/AccountsModal';
+import { OnboardingTutorial } from './components/OnboardingTutorial';
+import { FeedCheckView } from './components/FeedCheckView';
+import { Avatar } from './components/Avatar';
+import { androidScanFeed, isFeedScanAvailable } from './lib/feedScan';
+import { androidScanComments, isCommentCheckAvailable } from './lib/commentScan';
+import { scoreFeed } from './lib/feedScoring';
 import type { InstagramAuthSuccessPayload } from './components/InstagramLoginForm';
-import { androidScanSession, androidScanThread, isAndroidApp } from './lib/androidBridge';
+import {
+  androidScanFriendDeep,
+  androidScanSession,
+  androidScanThread,
+  isAndroidApp,
+} from './lib/androidBridge';
 
-type AppTab = 'leaderboard' | 'dossier' | 'ghost' | 'story';
+type AppTab = 'leaderboard' | 'dossier' | 'ghost' | 'feed' | 'story';
+
+const ONBOARDING_STORAGE_KEY = 'rw_onboarding_done_v1';
+/** Conversations pulled per manual "load more" tap on the leaderboard. */
+const LOAD_MORE_BATCH = 15;
+/** Slices one automatic scan may read before it pauses for the next tap. */
+const MAX_SCAN_PASSES = 6;
+/** Automatic scans are skipped if one already ran inside this window. */
+const AUTO_SCAN_COOLDOWN_MS = 20 * 60 * 1000;
+
+/**
+ * Joins a freshly loaded batch into the saved leaderboard without double
+ * counting a conversation. The richer scan wins, and AI write-ups survive.
+ */
+function mergeFriendLists(base: FriendDossier[], incoming: FriendDossier[]): FriendDossier[] {
+  const byThread = new Map<string, FriendDossier>();
+  for (const friend of base) {
+    byThread.set(friend.threadId || friend.id, friend);
+  }
+  for (const friend of incoming) {
+    const key = friend.threadId || friend.id;
+    const existing = byThread.get(key);
+    if (!existing) {
+      byThread.set(key, friend);
+      continue;
+    }
+    const isRicher =
+      friend.messagesScanned > existing.messagesScanned ||
+      friend.totalReels > existing.totalReels ||
+      (friend.messagesScanned === existing.messagesScanned &&
+        Boolean(friend.scanComplete) &&
+        !existing.scanComplete);
+    if (isRicher) {
+      byThread.set(key, { ...friend, aiAnalysis: existing.aiAnalysis ?? null });
+    }
+  }
+  const merged = Array.from(byThread.values()).sort(
+    (a, b) => b.totalReels - a.totalReels || b.messagesScanned - a.messagesScanned
+  );
+  merged.forEach((friend, index) => {
+    friend.rank = index + 1;
+  });
+  return merged;
+}
+
+function hasSeenOnboarding(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export default function App() {
   const [vaults, setVaults] = useState<AccountVault[]>([]);
@@ -55,9 +121,20 @@ export default function App() {
 
   const [isWrappedOpen, setIsWrappedOpen] = useState(false);
   const [isAccountsOpen, setIsAccountsOpen] = useState(false);
+  const [isTutorialOpen, setIsTutorialOpen] = useState(false);
+  const [isScanningReels, setIsScanningReels] = useState(false);
+  const [scanStatusText, setScanStatusText] = useState<string | null>(null);
+  const [isScanningFeed, setIsScanningFeed] = useState(false);
+  const [feedError, setFeedError] = useState<string | null>(null);
+  const [isScanningComments, setIsScanningComments] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [sessionIssue, setSessionIssue] = useState<string | null>(null);
+  const [accountsStartInLogin, setAccountsStartInLogin] = useState(false);
   const [spectatorState, setSpectatorState] = useState<{ friend: FriendDossier; index: number } | null>(null);
 
   const globalFileInputRef = useRef<HTMLInputElement | null>(null);
+  const scanRunRef = useRef(false);
+  const autoScanRef = useRef('');
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -101,6 +178,23 @@ export default function App() {
       cancelled = true;
     };
   }, []);
+
+  // A brand-new sign-in gets the tour once; the header help button can replay it.
+  useEffect(() => {
+    if (!activeVault) return;
+    if (hasSeenOnboarding()) return;
+    setIsTutorialOpen(true);
+  }, [activeVault?.accountKey]);
+
+  const finishTutorial = () => {
+    try {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+    } catch {
+      // private mode / quota: the tour simply shows again next launch
+    }
+    setIsTutorialOpen(false);
+    setActiveTab('leaderboard');
+  };
 
   const friends = activeVault?.friends || [];
 
@@ -235,8 +329,9 @@ export default function App() {
       }
 
       if (friendsList.length === 0) {
-        setErrorMessage('Inbox connected, but zero DM threads were returned.');
-        return;
+        // A valid session can legitimately have no reel threads yet; connect anyway
+        // instead of dead-ending the login flow.
+        showToast('Connected, but no DM reel threads were found in this inbox.');
       }
       const accountKey = `live_${username.toLowerCase().replace(/[^a-z0-9_]/g, '')}`;
       saveSessionCookieForAccount(accountKey, normalizedCookie);
@@ -257,6 +352,161 @@ export default function App() {
     }
   };
 
+  /**
+   * Walks the whole inbox automatically, deep-reading every conversation so the
+   * reel totals keep climbing without the user tapping anything. It resumes from
+   * the saved offset, so pressing the manual button only nudges a stalled run.
+   */
+  const scanReelsDeep = async (accountKey: string, cookie: string) => {
+    if (scanRunRef.current) return;
+    scanRunRef.current = true;
+    setIsScanningReels(true);
+    setScanStatusText('Starting deep scan...');
+    try {
+      const start = (await loadAccountVault(accountKey)) || null;
+      if (!start) return;
+      const savedOffset = Math.max(0, Math.floor(start.scanOffset ?? 0));
+      const savedTotal = Math.max(0, Math.floor(start.totalThreads ?? 0));
+      const needsMoreInboxThreads = Boolean(start.hasMoreThreads) && savedOffset < savedTotal;
+      const hasCappedFriends = start.friends.some((f) => f.hasOlder && f.threadId);
+      let offset = !needsMoreInboxThreads && hasCappedFriends ? savedOffset : savedTotal > 0 && savedOffset >= savedTotal ? 0 : savedOffset;
+      let addedReels = 0;
+
+      // Serialize partial UI/storage merges so every 2-thread swarm updates the UI immediately
+      // without racing against IndexedDB writes.
+      let mergeChain = Promise.resolve();
+      const applyPartialSwarm = (partialFriends: FriendDossier[]) => {
+        mergeChain = mergeChain
+          .then(async () => {
+            const current = (await loadAccountVault(accountKey)) || null;
+            if (!current) return;
+            const before = current.friends.reduce((sum, f) => sum + f.totalReels, 0);
+            const merged = mergeFriendLists(current.friends, partialFriends);
+            const after = merged.reduce((sum, f) => sum + f.totalReels, 0);
+            addedReels += Math.max(0, after - before);
+            const nextVault: AccountVault = {
+              ...current,
+              friends: merged,
+              updatedAt: Date.now(),
+            };
+            await saveAccountVault(nextVault);
+            setActiveVault((prev) => (prev && prev.accountKey === accountKey ? nextVault : prev));
+          })
+          .catch(() => {});
+      };
+
+      // Phase 1: Sweep inbox conversation slices if any threads remain or on a fresh refresh pass.
+      if (needsMoreInboxThreads || !hasCappedFriends) {
+        for (let pass = 0; pass < MAX_SCAN_PASSES; pass++) {
+          const latest = (await loadAccountVault(accountKey)) || null;
+          if (!latest) return;
+          if (pass > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 1400 + Math.random() * 1000));
+          }
+
+          const res = await androidScanSession(
+            cookie,
+            2,
+            (count, name) => {
+              setScanStatusText(`Scanning ${name} (${count} in current batch)...`);
+            },
+            applyPartialSwarm,
+            {
+              threadOffset: offset,
+              threadLimit: LOAD_MORE_BATCH,
+              skipViewerProfile: pass > 0 || Boolean(latest.viewerAvatar),
+            }
+          );
+
+          await mergeChain;
+
+          if (!res.ok) {
+            setSessionIssue(res.message || 'Instagram stopped the scan.');
+            return;
+          }
+
+          const freshLatest = (await loadAccountVault(accountKey)) || latest;
+          const reelsBefore = freshLatest.friends.reduce((sum, f) => sum + f.totalReels, 0);
+          const merged = mergeFriendLists(freshLatest.friends, res.friends);
+          const reelsAfter = merged.reduce((sum, f) => sum + f.totalReels, 0);
+          addedReels += Math.max(0, reelsAfter - reelsBefore);
+
+          const updated: AccountVault = {
+            ...freshLatest,
+            friends: merged,
+            updatedAt: Date.now(),
+            scanOffset: res.nextOffset,
+            totalThreads: res.totalThreads,
+            hasMoreThreads: res.hasMoreThreads,
+            viewerAvatar: freshLatest.viewerAvatar || res.viewerAvatar || '',
+            detectedViewerName: freshLatest.detectedViewerName || res.username,
+            lastScanAt: Date.now(),
+          };
+          await saveAccountVault(updated);
+          setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
+          setVaults(await listSavedVaults());
+
+          if (res.nextOffset <= offset) break;
+          offset = res.nextOffset;
+          if (!res.hasMoreThreads) break;
+        }
+      }
+
+      // Phase 2: Dig deeper into threads that hit the initial message cap (e.g. 3k+ reel chats).
+      const afterInbox = (await loadAccountVault(accountKey)) || null;
+      if (afterInbox) {
+        const cappedFriends = afterInbox.friends
+          .filter((f) => f.hasOlder && f.threadId)
+          .slice(0, 6);
+
+        for (let i = 0; i < cappedFriends.length; i++) {
+          const target = cappedFriends[i];
+          setScanStatusText(`Digging deeper into ${target.name} (${i + 1}/${cappedFriends.length})...`);
+          if (i > 0) {
+            await new Promise((resolve) => setTimeout(resolve, 1100 + Math.random() * 600));
+          }
+          const deepRes = await androidScanFriendDeep(cookie, target);
+          if (!deepRes.ok) continue;
+
+          const current = (await loadAccountVault(accountKey)) || afterInbox;
+          const before = current.friends.reduce((sum, f) => sum + f.totalReels, 0);
+          const merged = mergeFriendLists(current.friends, [deepRes.dossier]);
+          const after = merged.reduce((sum, f) => sum + f.totalReels, 0);
+          addedReels += Math.max(0, after - before);
+
+          const updated: AccountVault = {
+            ...current,
+            friends: merged,
+            updatedAt: Date.now(),
+            lastScanAt: Date.now(),
+          };
+          await saveAccountVault(updated);
+          setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
+        }
+        setVaults(await listSavedVaults());
+      }
+
+      const finalVault = (await loadAccountVault(accountKey)) || null;
+      const stillHasOlder = Boolean(
+        finalVault?.hasMoreThreads || finalVault?.friends.some((f) => f.hasOlder)
+      );
+
+      showToast(
+        addedReels > 0
+          ? `Found ${addedReels} more reel${addedReels === 1 ? '' : 's'}${stillHasOlder ? ' — tap Scan more to dig deeper.' : '.'}`
+          : stillHasOlder
+          ? 'Paused safely — tap "Scan more reels" to dig deeper into older history.'
+          : 'Reached the end of your scanned inbox history.'
+      );
+    } catch (err: any) {
+      setSessionIssue(err?.message || 'Could not reach Instagram to scan reels.');
+    } finally {
+      scanRunRef.current = false;
+      setIsScanningReels(false);
+      setScanStatusText(null);
+    }
+  };
+
   const handleInstagramLoginSuccess = async (payload: InstagramAuthSuccessPayload) => {
     setErrorMessage(null);
     const username = String(payload.username || 'instagram_user').replace(/^@/, '');
@@ -270,47 +520,77 @@ export default function App() {
       source: 'live_session',
       updatedAt: Date.now(),
       detectedViewerName: username,
+      viewerAvatar: payload.viewerAvatar || '',
+      scanOffset: payload.nextOffset ?? payload.friends.length,
+      totalThreads: payload.totalThreads ?? payload.friends.length,
+      hasMoreThreads: payload.hasMoreThreads ?? payload.friends.length > 0,
       friends: payload.friends,
     };
     await persistAndActivateVault(vault);
     showToast(
-      `Signed in as @${username} (${payload.friends.length} ${payload.friends.length === 1 ? 'thread' : 'threads'} scanned)`
+      `Signed in as @${username} (${payload.friends.length} ${payload.friends.length === 1 ? 'thread' : 'threads'} found)`
     );
+    if (isAndroidApp() && payload.sessionCookie) {
+      autoScanRef.current = accountKey;
+      void scanReelsDeep(accountKey, payload.sessionCookie);
+    }
   };
 
   const handleScanMore = async (friend: FriendDossier) => {
     if (!activeVault || !friend.threadId || !friend.oldestCursor) return;
     const cookie = getSessionCookieForAccount(activeVault.accountKey);
     if (!cookie) {
-      showToast('Live session cookie expired from memory. Reconnect session to scan older messages.');
+      setSessionIssue(
+        'Your Instagram session expired, so older messages cannot be loaded. Sign in again to keep scanning.'
+      );
       return;
     }
 
     setScanningFriendId(friend.id);
     try {
-      let data: any;
       if (isAndroidApp()) {
-        data = await androidScanThread(cookie, friend.threadId, friend.oldestCursor, 5);
-        if (!data.ok) {
-          showToast(data.message || 'Could not load older messages.');
+        const deepRes = await androidScanFriendDeep(cookie, friend);
+        if (!deepRes.ok) {
+          showToast(deepRes.message || 'Could not load older messages.');
           return;
         }
-      } else {
-        const res = await fetch('/api/ig/scan-thread', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionCookie: cookie,
-            threadId: friend.threadId,
-            cursor: friend.oldestCursor,
-            pages: 5,
-          }),
-        });
-        data = await res.json();
-        if (!res.ok || data.status !== 'ok') {
-          showToast(data.message || 'Could not load older messages.');
-          return;
-        }
+        const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
+        const merged = mergeFriendLists(latest.friends, [deepRes.dossier]);
+        const updatedVault: AccountVault = {
+          ...latest,
+          updatedAt: Date.now(),
+          friends: merged,
+        };
+        await saveAccountVault(updatedVault);
+        setActiveVault((prev) =>
+          prev && prev.accountKey === updatedVault.accountKey ? updatedVault : prev
+        );
+        setVaults(await listSavedVaults());
+        const diff = Math.max(0, deepRes.dossier.totalReels - friend.totalReels);
+        showToast(
+          diff > 0
+            ? `Found ${diff} more reel${diff === 1 ? '' : 's'} with ${friend.name}`
+            : deepRes.dossier.hasOlder
+            ? `Loaded older messages for ${friend.name} — tap again to dig deeper`
+            : `Reached the beginning of your chat with ${friend.name}`
+        );
+        return;
+      }
+
+      const res = await fetch('/api/ig/scan-thread', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionCookie: cookie,
+          threadId: friend.threadId,
+          cursor: friend.oldestCursor,
+          pages: 5,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.status !== 'ok') {
+        showToast(data.message || 'Could not load older messages.');
+        return;
       }
 
       const viewerPk = String(data.viewerPk || '');
@@ -398,6 +678,127 @@ export default function App() {
     }
   };
 
+  /** Manual nudge for the automatic reel scan (and a re-login prompt if the
+   * Instagram session is gone). */
+  const handleScanMoreReels = () => {
+    // Never start a scan from a stray tap while the tour is covering the app.
+    if (!activeVault || isScanningReels || isTutorialOpen) return;
+    const cookie = getSessionCookieForAccount(activeVault.accountKey);
+    if (!cookie) {
+      setSessionIssue(
+        'Your Instagram session is no longer in memory, so the reel scan cannot continue. Sign in again to keep loading your reels — the data already saved on this device is safe.'
+      );
+      return;
+    }
+    autoScanRef.current = activeVault.accountKey;
+    void scanReelsDeep(activeVault.accountKey, cookie);
+  };
+
+  /** Opens the native feed reader, scores what it saw, and saves the result. */
+  const handleScanFeed = async () => {
+    if (!activeVault || isScanningFeed || isTutorialOpen) return;
+    setFeedError(null);
+    setIsScanningFeed(true);
+    try {
+      const res = await androidScanFeed();
+      if (!res.ok) {
+        if (res.loginRequired) {
+          setSessionIssue(`${res.message} Sign in again and the feed check will work.`);
+        } else if (/cancelled/i.test(res.message)) {
+          showToast(res.message);
+        } else {
+          setFeedError(res.message);
+        }
+        return;
+      }
+
+      const score = scoreFeed(res.posts);
+      // Re-read the vault: the background reel scan may have saved newer data
+      // while the feed window was open, and the copy captured at the start would
+      // silently overwrite it.
+      const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
+      const updated: AccountVault = {
+        ...latest,
+        updatedAt: Date.now(),
+        feedScan: {
+          posts: res.posts,
+          scrolls: res.scrolls,
+          tookMs: res.tookMs || undefined,
+          scannedAt: Date.now(),
+          score,
+        },
+      };
+      await saveAccountVault(updated);
+      setActiveVault((prev) =>
+        prev && prev.accountKey === updated.accountKey ? updated : prev
+      );
+      setVaults(await listSavedVaults());
+      showToast(`Feed rated ${score.overall}/100 · ${score.grade}`);
+    } catch (err: any) {
+      setFeedError(err?.message || 'Could not score your feed.');
+    } finally {
+      setIsScanningFeed(false);
+    }
+  };
+
+  /** Reads comment sections on the viewer's recent posts and saves the likes. */
+  const handleScanComments = async () => {
+    if (!activeVault || isScanningComments) return;
+    const cookie = getSessionCookieForAccount(activeVault.accountKey);
+    if (!cookie) {
+      setCommentError('Your Instagram session is no longer in memory. Sign in again to read comments.');
+      setSessionIssue(
+        'Your Instagram session expired before the comment check could run. Sign in again and it will work — your saved data is untouched.'
+      );
+      return;
+    }
+
+    setCommentError(null);
+    setIsScanningComments(true);
+    try {
+      const res = androidScanComments(cookie);
+      if (!res.ok) {
+        if (res.loginRequired) {
+          setSessionIssue(`${res.message} Sign in again and the comment check will work.`);
+        } else {
+          setCommentError(res.message);
+        }
+        return;
+      }
+
+      // Same guard as the feed scan: another scan may have saved while this ran.
+      const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
+      const updated: AccountVault = {
+        ...latest,
+        updatedAt: Date.now(),
+        commentCheck: res.record,
+      };
+      await saveAccountVault(updated);
+      setActiveVault((prev) => (prev && prev.accountKey === updated.accountKey ? updated : prev));
+      setVaults(await listSavedVaults());
+      showToast(`Read ${res.record.commentsRead} comments`);
+    } catch (err: any) {
+      setCommentError(err?.message || 'Could not read comments.');
+    } finally {
+      setIsScanningComments(false);
+    }
+  };
+
+  // Keeps scanning on its own while a live session exists and data is missing.
+  useEffect(() => {
+    const vault = activeVault;
+    if (!vault || vault.source !== 'live_session' || !isAndroidApp()) return;
+    const needsScan = vault.hasMoreThreads === true || vault.friends.some((f) => f.hasOlder);
+    if (!needsScan) return;
+    if (autoScanRef.current === vault.accountKey) return;
+    // Reopening the app should not start another sweep straight away.
+    if (Date.now() - (vault.lastScanAt || 0) < AUTO_SCAN_COOLDOWN_MS) return;
+    const cookie = getSessionCookieForAccount(vault.accountKey);
+    if (!cookie) return;
+    autoScanRef.current = vault.accountKey;
+    void scanReelsDeep(vault.accountKey, cookie);
+  }, [activeVault?.accountKey, activeVault?.hasMoreThreads, activeVault?.lastScanAt]);
+
   const handleSwitchVault = async (accountKey: string) => {
     const target = vaults.find((v) => v.accountKey === accountKey);
     if (!target) return;
@@ -443,13 +844,14 @@ export default function App() {
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
     { id: 'dossier', label: 'Dossier', icon: BarChart3 },
     { id: 'ghost', label: 'Ghost Radar', icon: Eye },
+    { id: 'feed', label: 'Feed Check', icon: Rss },
     { id: 'story', label: 'Story Card', icon: ImageIcon },
   ];
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Top Bar (3-zone contract: Wordmark — Nav — 1 Primary Action) */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 py-3">
+      <header className="app-safe-top sticky top-0 z-30 bg-white/95 backdrop-blur-xs border-b border-slate-200 px-4 sm:px-6 py-3">
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-6">
           <button
             type="button"
@@ -486,15 +888,41 @@ export default function App() {
             </nav>
           )}
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setIsAccountsOpen(true)}
-              aria-label={activeVault ? `Manage vaults (${activeVault.username})` : 'Manage vaults'}
-              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                // The tour spotlights leaderboard elements, so bring that tab back.
+                setActiveTab('leaderboard');
+                setIsTutorialOpen(true);
+              }}
+              aria-label="How to use Reel Wrapped"
+              className="p-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-500 hover:text-slate-900 cursor-pointer"
             >
-              <Database className="w-3.5 h-3.5 text-slate-500" />
-              <span>{activeVault ? activeVault.username : 'Vaults'}</span>
+              <HelpCircle className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              data-tour="profile"
+              onClick={() => setIsAccountsOpen(true)}
+              aria-label={activeVault ? `Your profile and vaults (${activeVault.username})` : 'Manage vaults'}
+              className="pl-1 pr-2 sm:pr-3 py-1 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              {activeVault ? (
+                <Avatar
+                  src={activeVault.viewerAvatar}
+                  name={activeVault.username.replace(/^@/, '')}
+                  size="sm"
+                />
+              ) : (
+                <span className="w-8 h-8 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
+                  <Database className="w-3.5 h-3.5" />
+                </span>
+              )}
+              <span className="hidden sm:inline max-w-[9rem] truncate">
+                {activeVault ? activeVault.username : 'Vaults'}
+              </span>
             </button>
           </div>
         </div>
@@ -579,6 +1007,16 @@ export default function App() {
                   onOpenWrappedStory={() => setIsWrappedOpen(true)}
                   onScanMore={activeVault.source === 'live_session' ? handleScanMore : undefined}
                   scanningFriendId={scanningFriendId}
+                  conversationsLoaded={activeVault.scanOffset ?? friends.length}
+                  totalConversations={activeVault.totalThreads}
+                  hasMoreThreads={activeVault.hasMoreThreads}
+                  isScanningReels={isScanningReels}
+                  scanStatusText={scanStatusText}
+                  onScanMoreReels={
+                    isAndroidApp() && activeVault.source === 'live_session'
+                      ? handleScanMoreReels
+                      : undefined
+                  }
                 />
               )}
 
@@ -602,6 +1040,21 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'feed' && (
+                <FeedCheckView
+                  record={activeVault.feedScan || null}
+                  isScanning={isScanningFeed}
+                  error={feedError}
+                  canScan={isFeedScanAvailable()}
+                  onScan={handleScanFeed}
+                  commentRecord={activeVault.commentCheck || null}
+                  isScanningComments={isScanningComments}
+                  commentError={commentError}
+                  canScanComments={isCommentCheckAvailable()}
+                  onScanComments={handleScanComments}
+                />
+              )}
+
               {activeTab === 'story' && (
                 <StoryExporterView
                   friends={friends}
@@ -618,7 +1071,8 @@ export default function App() {
       {activeVault && (
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-2 py-1.5 grid grid-cols-4 gap-1"
+          data-tour="tabs"
+          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 py-1.5 grid grid-cols-5 gap-0.5"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -628,12 +1082,15 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`py-1.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
+                aria-label={item.label}
+                aria-current={active ? 'page' : undefined}
+                className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
                   active ? 'text-rose-600 bg-rose-50' : 'text-slate-500'
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                <span>{item.label}</span>
+                {/* Only the active tab carries a label, which keeps the bar quiet. */}
+                {active && <span className="leading-tight">{item.label}</span>}
               </button>
             );
           })}
@@ -682,8 +1139,63 @@ export default function App() {
         onExportActiveJson={handleExportActiveJson}
         onTriggerImport={() => globalFileInputRef.current?.click()}
         onInstagramLoginSuccess={handleInstagramLoginSuccess}
-        onClose={() => setIsAccountsOpen(false)}
+        startInLogin={accountsStartInLogin}
+        onClose={() => {
+          setIsAccountsOpen(false);
+          setAccountsStartInLogin(false);
+        }}
       />
+
+      {sessionIssue && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="session-issue-title"
+          className="fixed inset-0 z-[70] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <h2 id="session-issue-title" className="text-base font-display font-bold text-slate-900">
+                  Scan paused — please sign in again
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed mt-1">{sessionIssue}</p>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Everything already scanned stays saved on this device. Signing in again only refreshes the Instagram session so the scan can pick up where it left off.
+            </p>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSessionIssue(null);
+                  setAccountsStartInLogin(true);
+                  setIsAccountsOpen(true);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl brand-gradient text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer hover:opacity-95"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Sign in again</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSessionIssue(null)}
+                className="w-full py-2.5 px-4 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Not now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <OnboardingTutorial isOpen={isTutorialOpen} onFinish={finishTutorial} />
 
       {/* Toast Notification */}
       {toastMessage && (
