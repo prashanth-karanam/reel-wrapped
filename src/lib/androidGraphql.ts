@@ -71,6 +71,20 @@ let asyncSeq = 0;
 function ensureAsyncReceiver(): void {
   if (typeof window === 'undefined') return;
   const w = window as any;
+  if (!w.__onAndroidAsyncReady) {
+    w.__onAndroidAsyncReady = async (reqId: string) => {
+      const resolver = pendingAsyncCalls.get(reqId);
+      if (!resolver) return;
+      pendingAsyncCalls.delete(reqId);
+      try {
+        const res = await fetch(`/api/android-async/${encodeURIComponent(reqId)}`);
+        const text = await res.text();
+        resolver(text);
+      } catch {
+        resolver('');
+      }
+    };
+  }
   if (!w.__onAndroidAsyncResult) {
     w.__onAndroidAsyncResult = (reqId: string, payload: string) => {
       const resolver = pendingAsyncCalls.get(reqId);

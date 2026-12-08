@@ -73,6 +73,8 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private Dialog loginDialog;
     private LoginSession activeLoginSession;
+    private final java.util.concurrent.ConcurrentHashMap<String, String> asyncResults =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private String cachedMobileWebUa =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
 
@@ -105,6 +107,19 @@ public class MainActivity extends Activity {
                     if (path == null) path = "/";
                     if ("/api/ig/media-proxy".equals(path)) {
                         return handleMediaProxy(uri.getQueryParameter("url"));
+                    }
+                    if (path.startsWith("/api/android-async/")) {
+                        String reqId = path.substring("/api/android-async/".length());
+                        String json = asyncResults.remove(reqId);
+                        if (json == null) json = "";
+                        return new WebResourceResponse(
+                                "application/json",
+                                "UTF-8",
+                                200,
+                                "OK",
+                                null,
+                                new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))
+                        );
                     }
                     return serveBundledAsset(path);
                 }
@@ -1442,8 +1457,9 @@ public class MainActivity extends Activity {
     private void deliverAsyncResult(String reqId, String payload) {
         if (mainWebView == null || reqId == null) return;
         try {
-            String js = "window.__onAndroidAsyncResult && window.__onAndroidAsyncResult("
-                    + JSONObject.quote(reqId) + ", " + JSONObject.quote(payload == null ? "" : payload) + ");";
+            asyncResults.put(reqId, payload == null ? "" : payload);
+            String js = "window.__onAndroidAsyncReady && window.__onAndroidAsyncReady("
+                    + JSONObject.quote(reqId) + ");";
             mainWebView.post(() -> mainWebView.evaluateJavascript(js, null));
         } catch (Exception ignored) {
         }
@@ -1593,7 +1609,24 @@ public class MainActivity extends Activity {
                     sponsored: text.indexOf('Sponsored') >= 0 || text.indexOf('Paid partnership') >= 0
                   });
                 }
-                window.scrollBy(0, Math.round(window.innerHeight * 0.9));
+                var scroller = null;
+                var allVideos = document.querySelectorAll('video');
+                if (allVideos.length > 0) {
+                  var cur = allVideos[0].parentElement;
+                  while (cur && cur !== document.body) {
+                    var st = window.getComputedStyle(cur);
+                    if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && cur.scrollHeight > cur.clientHeight + 20) {
+                      scroller = cur;
+                      break;
+                    }
+                    cur = cur.parentElement;
+                  }
+                }
+                if (scroller) {
+                  scroller.scrollBy({ top: Math.round(scroller.clientHeight * 0.95), behavior: 'smooth' });
+                } else {
+                  window.scrollBy(0, Math.round(window.innerHeight * 0.9));
+                }
                 window.__rwFeed.scrolls += 1;
                 return window.__rwFeed.items.length;
               };
