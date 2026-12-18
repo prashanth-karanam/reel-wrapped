@@ -63,7 +63,7 @@ cd android
 ./gradlew assembleDebug
 ```
 
-The APK is written under `android/app/build/outputs/apk/debug/`. Rename it to `reel-wrapped.apk` when uploading a release. v2.7 is on the [Releases page](https://github.com/LoKL360/reel-wrapped/releases); it uses the same debug signing key as v2.6, so it installs over the old app without uninstalling.
+The APK is written under `android/app/build/outputs/apk/debug/`. Rename it to `reel-wrapped.apk` when uploading a release. v2.8 is on the [Releases page](https://github.com/LoKL360/reel-wrapped/releases); it uses the same debug signing key as v2.7, so it installs over the old app without uninstalling.
 
 ## Check for updates
 

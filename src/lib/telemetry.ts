@@ -209,6 +209,9 @@ export function formatDateKey(dateKey: string | null | undefined): string {
 export function buildHighlightsFallback(friends: FriendDossier[]): ExportHighlights {
   const emojiMap: Record<string, number> = {};
   const hours = new Array<number>(24).fill(0);
+  const sendHours = new Array<number>(24).fill(0);
+  const dateMap: Record<string, number> = {};
+  const sendDateMap: Record<string, number> = {};
   let totalReels = 0;
   let reelsSent = 0;
   let fastestReply: ReelReplyHighlight | null = null;
@@ -217,7 +220,16 @@ export function buildHighlightsFallback(friends: FriendDossier[]): ExportHighlig
   for (const f of friends) {
     totalReels += f.totalReels || 0;
     reelsSent += f.youCount || 0;
-    for (let i = 0; i < 24; i++) hours[i] += f.hourlyHistogram?.[i] || 0;
+    for (let i = 0; i < 24; i++) {
+      hours[i] += f.hourlyHistogram?.[i] || 0;
+      sendHours[i] += f.youHourlyHistogram?.[i] || 0;
+    }
+    for (const [date, count] of Object.entries(f.reelDateCounts || {})) {
+      dateMap[date] = (dateMap[date] || 0) + (count || 0);
+    }
+    for (const [date, count] of Object.entries(f.youDateCounts || {})) {
+      sendDateMap[date] = (sendDateMap[date] || 0) + (count || 0);
+    }
     for (const r of f.reactions || []) {
       if (!r?.emoji) continue;
       emojiMap[r.emoji] = (emojiMap[r.emoji] || 0) + (r.count || 0);
@@ -254,9 +266,23 @@ export function buildHighlightsFallback(friends: FriendDossier[]): ExportHighlig
     .map(([emoji, count]) => ({ emoji, count }));
 
   let busiestReelHour: { hour: number; count: number } | null = null;
+  let topSendHour: { hour: number; count: number } | null = null;
   for (let h = 0; h < 24; h++) {
     if (hours[h] > (busiestReelHour?.count || 0)) busiestReelHour = { hour: h, count: hours[h] };
+    if (sendHours[h] > (topSendHour?.count || 0)) topSendHour = { hour: h, count: sendHours[h] };
   }
+
+  const topDate = (counter: Record<string, number>): { date: string; count: number } | null => {
+    let bestDate = '';
+    let bestCount = 0;
+    for (const [date, count] of Object.entries(counter)) {
+      if (count > bestCount || (count === bestCount && bestDate !== '' && date < bestDate)) {
+        bestDate = date;
+        bestCount = count;
+      }
+    }
+    return bestCount > 0 ? { date: bestDate, count: bestCount } : null;
+  };
 
   return {
     emojiStats,
@@ -264,9 +290,9 @@ export function buildHighlightsFallback(friends: FriendDossier[]): ExportHighlig
     fastestReelReaction: fastestReaction,
     fastestReelReply: fastestReply,
     busiestReelHour,
-    busiestReelDate: null,
-    topSendHour: null,
-    topSendDate: null,
+    busiestReelDate: topDate(dateMap),
+    topSendHour,
+    topSendDate: topDate(sendDateMap),
     totalReels,
     reelsSent,
   };

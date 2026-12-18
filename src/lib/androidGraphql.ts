@@ -309,9 +309,13 @@ function toLegacyItem(message: any, senderPk: string): any | null {
     ? message.reactions
     : [];
   const emojiReactions = reactionsRaw
-    .map((r) => String(r?.reaction || r?.emoji || ''))
-    .filter(Boolean)
-    .map((emoji) => ({ emoji }));
+    .map((r) => {
+      const emoji = String(r?.reaction || r?.emoji || '');
+      if (!emoji) return null;
+      const timestamp = r?.timestamp ?? r?.reaction_timestamp;
+      return timestamp ? { emoji, timestamp } : { emoji };
+    })
+    .filter(Boolean);
 
   const base: Record<string, unknown> = {
     item_id: String(message?.id || message?.message_id || ''),

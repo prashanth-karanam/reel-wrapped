@@ -115,6 +115,12 @@ export interface FriendDossier {
   fastestReelReplySeconds?: number | null;
   /** Fastest emoji reaction on one of your Reels in this chat, in seconds. */
   fastestReelReactionSeconds?: number | null;
+  /** Per-hour count of reels you sent in this chat (24 entries). */
+  youHourlyHistogram?: number[];
+  /** Local date key -> reels shared in this chat on that day. */
+  reelDateCounts?: Record<string, number>;
+  /** Local date key -> reels you sent in this chat on that day. */
+  youDateCounts?: Record<string, number>;
   seenStatus: string;
   unseenCount: number;
   hourlyHistogram: number[];

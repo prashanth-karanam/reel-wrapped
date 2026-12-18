@@ -8,6 +8,7 @@ import { decodeIgMojibake, extractReelShortcode, getInitials } from './mojibake'
 import { gradeFor, parseLikes, scoreFeed } from './feedScoring';
 import {
   aggregateGlobalStats,
+  buildHighlightsFallback,
   computeNightScore,
   computeRatio,
   computeResponseReflex,
@@ -34,7 +35,7 @@ import {
   isLoopbackIp,
 } from './browserAuth';
 import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
-import { friendNeedsDeepScan } from './directInboxParser';
+import { buildFriendsFromDirectInbox, friendNeedsDeepScan } from './directInboxParser';
 import { parseInstagramHtmlExport } from './htmlExportParser';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
@@ -612,4 +613,49 @@ test('parseInstagramHtmlExport reads HTML export chat pages (reel attachments, t
   assert.equal(thread.messages[1].content, "Ooh acha 'lol'");
   assert.equal(thread.messages[1].sender_name, 'me');
   assert.deepEqual(thread.participants.map((p) => p.name), ['bestie', 'me']);
+});
+
+test('live direct inbox dossiers feed the Top highlights fallback', async () => {
+  const base = Date.UTC(2026, 11, 8, 10, 0, 0);
+  const inbox = {
+    viewer: { pk: '1', username: 'me' },
+    inbox: {
+      threads: [
+        {
+          thread_id: 't1',
+          thread_title: 'Alex',
+          users: [{ pk: '2', username: 'alex', full_name: 'Alex' }],
+          items: [
+            {
+              item_id: 'm1',
+              user_id: '1',
+              timestamp: base,
+              item_type: 'xma_media_share',
+              xma_media_share: [{ target_url: 'https://www.instagram.com/reel/AAA/' }],
+            },
+            { item_id: 'm2', user_id: '2', timestamp: base + 30000, item_type: 'text', text: 'lol' },
+            {
+              item_id: 'm3',
+              user_id: '1',
+              timestamp: base + 600000,
+              item_type: 'xma_media_share',
+              xma_media_share: [{ target_url: 'https://www.instagram.com/reel/CCC/' }],
+              reactions: { emojis: [{ emoji: '💀', timestamp: base + 600000 + 20000 }] },
+            },
+          ],
+          has_older: false,
+        },
+      ],
+    },
+  };
+  const built = await buildFriendsFromDirectInbox(inbox, '1', 0, async () => ({ status: 0, json: null }));
+  assert.equal(built.friends.length, 1);
+  const h = buildHighlightsFallback(built.friends);
+  assert.equal(h.fastestReelReply?.seconds, 30);
+  assert.equal(h.fastestReelReaction?.seconds, 20);
+  assert.equal(h.fastestReelReaction?.emoji, '💀');
+  assert.ok(h.busiestReelHour);
+  assert.ok(h.busiestReelDate);
+  assert.equal(h.topSendHour?.count, 2);
+  assert.ok(h.topSendDate);
 });

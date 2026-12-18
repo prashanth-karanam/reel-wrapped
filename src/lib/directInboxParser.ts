@@ -8,7 +8,21 @@ import {
   type TurnTimestamp,
 } from './telemetry';
 import { extractReelShortcode } from './mojibake';
-import type { FriendDossier, GhostMessage } from '../types/reel';
+import type { FriendDossier, GhostMessage, ReelReactionHighlight, ReelReplyHighlight } from '../types/reel';
+
+/** Replies or reactions later than this are not treated as a reaction to a Reel. */
+const MAX_REACTION_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+
+function toLocalDateKey(tsMs: number): string {
+  const d = new Date(tsMs);
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${month}-${day}`;
+}
+
+function bumpCounter(counter: Record<string, number>, key: string): void {
+  counter[key] = (counter[key] || 0) + 1;
+}
 
 export function parseTimestampMs(rawTs: unknown): number {
   const n = Number(rawTs || 0);
@@ -154,6 +168,9 @@ export async function buildFriendsFromDirectInbox(
     let totalLikes = 0;
     let totalComments = 0;
     const hourly = new Array<number>(24).fill(0);
+    const youHourly = new Array<number>(24).fill(0);
+    const reelDates: Record<string, number> = {};
+    const youDates: Record<string, number> = {};
     const daySet = new Set<number>();
     const reactionMap: Record<string, number> = {};
     const creatorMap: Record<string, number> = {};
@@ -193,8 +210,15 @@ export async function buildFriendsFromDirectInbox(
         totalComments += extracted.commentCount;
 
         if (tsMs > 0) {
-          hourly[dt.getHours()]++;
+          const hour = dt.getHours();
+          hourly[hour]++;
           daySet.add(Math.floor(tsMs / 86400000));
+          const dateKey = toLocalDateKey(tsMs);
+          bumpCounter(reelDates, dateKey);
+          if (isMe) {
+            youHourly[hour]++;
+            bumpCounter(youDates, dateKey);
+          }
         }
 
         if (extracted.ownerHandle) {
@@ -237,6 +261,77 @@ export async function buildFriendsFromDirectInbox(
     }
 
     const totalReels = friendCount + youCount;
+
+    // Oldest-to-newest pass for fastest reply and fastest reaction to a Reel.
+    const chrono = [...sortedItems]
+      .map((item) => ({
+        item,
+        tsMs: parseTimestampMs(item.timestamp),
+        isMe: Boolean(viewerPk && String(item.user_id || '') === viewerPk),
+        isReel: extractDirectItemData(item).isReel,
+      }))
+      .filter((entry) => entry.tsMs > 0)
+      .sort((a, b) => a.tsMs - b.tsMs);
+    let fastestThreadReply: ReelReplyHighlight | null = null;
+    let fastestThreadReplyToMine: ReelReplyHighlight | null = null;
+    let fastestThreadReaction: ReelReactionHighlight | null = null;
+    for (let i = 0; i < chrono.length; i++) {
+      const cur = chrono[i];
+      if (cur.isReel) {
+        // Fastest reply: the next message from a different person after a Reel.
+        for (let j = i + 1; j < chrono.length; j++) {
+          const next = chrono[j];
+          if (next.isMe === cur.isMe) continue;
+          const seconds = (next.tsMs - cur.tsMs) / 1000;
+          if (seconds >= 0 && seconds <= MAX_REACTION_WINDOW_SECONDS) {
+            const candidate: ReelReplyHighlight = {
+              seconds,
+              granularitySeconds: 1,
+              actor: next.isMe ? 'You' : friendName,
+              friendName,
+            };
+            if (!fastestThreadReply || seconds < fastestThreadReply.seconds) {
+              fastestThreadReply = candidate;
+            }
+            if (cur.isMe && (!fastestThreadReplyToMine || seconds < fastestThreadReplyToMine.seconds)) {
+              fastestThreadReplyToMine = candidate;
+            }
+          }
+          break;
+        }
+        // Fastest reaction on one of your Reels, when the reaction carries a time.
+        if (cur.isMe) {
+          const reactions = [
+            ...(cur.item.reactions?.emojis || []).map((e: any) => ({
+              emoji: String(e?.emoji || ''),
+              ts: parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? 0),
+            })),
+            ...(cur.item.reactions?.likes || []).map((l: any) => ({
+              emoji: '\u2764\uFE0F',
+              ts: parseTimestampMs(l?.timestamp ?? l?.reaction_timestamp ?? 0),
+            })),
+          ];
+          for (const r of reactions) {
+            if (!r.ts) continue;
+            const seconds = (r.ts - cur.tsMs) / 1000;
+            if (
+              seconds >= 0 &&
+              seconds <= MAX_REACTION_WINDOW_SECONDS &&
+              (!fastestThreadReaction || seconds < fastestThreadReaction.seconds)
+            ) {
+              fastestThreadReaction = {
+                seconds,
+                granularitySeconds: 1,
+                emoji: r.emoji || '\u2764\uFE0F',
+                actor: friendName,
+                friendName,
+              };
+            }
+          }
+        }
+      }
+    }
+    const fastestReply = fastestThreadReplyToMine ?? fastestThreadReply;
     const { friendRatio, youRatio } = computeRatio(friendCount, totalReels);
     const streakStats = computeStreakStats(daySet);
     const nightScore = computeNightScore(hourly, totalReels);
@@ -312,6 +407,11 @@ export async function buildFriendsFromDirectInbox(
         : `${formatNum(sortedItems.length)} messages scanned`,
       responseReflex: reflex ? reflex.label : null,
       responseMedianSeconds: reflex ? reflex.medianSeconds : null,
+      fastestReelReplySeconds: fastestReply ? fastestReply.seconds : null,
+      fastestReelReactionSeconds: fastestThreadReaction ? fastestThreadReaction.seconds : null,
+      youHourlyHistogram: youHourly,
+      reelDateCounts: reelDates,
+      youDateCounts: youDates,
       seenStatus,
       unseenCount,
       hourlyHistogram: hourly,
