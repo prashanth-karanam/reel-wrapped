@@ -8,7 +8,8 @@ import {
   type TurnTimestamp,
 } from './telemetry';
 import { extractReelShortcode } from './mojibake';
-import type { FriendDossier, GhostMessage, ReelReactionHighlight, ReelReplyHighlight } from '../types/reel';
+import type { FriendDossier, GhostMessage, HighlightDayBucket, ReelReactionHighlight, ReelReplyHighlight } from '../types/reel';
+import { createEmptyDayBucket } from './highlights';
 
 /** Replies or reactions later than this are not treated as a reaction to a Reel. */
 const MAX_REACTION_WINDOW_SECONDS = 7 * 24 * 60 * 60;
@@ -177,6 +178,11 @@ export async function buildFriendsFromDirectInbox(
     const hashtagMap: Record<string, number> = {};
     const turns: TurnTimestamp[] = [];
     const ghostMessages: GhostMessage[] = [];
+    const highlightDays: Record<string, HighlightDayBucket> = {};
+    const dayBucket = (dateKey: string): HighlightDayBucket => {
+      if (!highlightDays[dateKey]) highlightDays[dateKey] = createEmptyDayBucket();
+      return highlightDays[dateKey];
+    };
 
     const sortedItems = [...allItems].sort(
       (a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp)
@@ -194,11 +200,26 @@ export async function buildFriendsFromDirectInbox(
 
       const emojis = item.reactions?.emojis || [];
       for (const e of emojis) {
-        if (e.emoji) reactionMap[e.emoji] = (reactionMap[e.emoji] || 0) + 1;
+        if (!e.emoji) continue;
+        reactionMap[e.emoji] = (reactionMap[e.emoji] || 0) + 1;
+        const rTs = parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? 0) || tsMs;
+        if (rTs > 0) {
+          const rb = dayBucket(toLocalDateKey(rTs));
+          rb.emojis[e.emoji] = (rb.emojis[e.emoji] || 0) + 1;
+          rb.reactions += 1;
+        }
       }
       const likes = item.reactions?.likes || [];
       if (likes.length > 0) {
         reactionMap['❤️'] = (reactionMap['❤️'] || 0) + likes.length;
+        for (const like of likes) {
+          const lTs = parseTimestampMs(like?.timestamp ?? like?.reaction_timestamp ?? 0) || tsMs;
+          if (lTs > 0) {
+            const lb = dayBucket(toLocalDateKey(lTs));
+            lb.emojis['❤️'] = (lb.emojis['❤️'] || 0) + 1;
+            lb.reactions += 1;
+          }
+        }
       }
 
       const extracted = extractDirectItemData(item);
@@ -214,8 +235,13 @@ export async function buildFriendsFromDirectInbox(
           hourly[hour]++;
           daySet.add(Math.floor(tsMs / 86400000));
           const dateKey = toLocalDateKey(tsMs);
+          const reelDay = dayBucket(dateKey);
+          reelDay.reels += 1;
+          reelDay.hours[hour] += 1;
           bumpCounter(reelDates, dateKey);
           if (isMe) {
+            reelDay.sent += 1;
+            reelDay.sendHours[hour] += 1;
             youHourly[hour]++;
             bumpCounter(youDates, dateKey);
           }
@@ -296,6 +322,10 @@ export async function buildFriendsFromDirectInbox(
             if (cur.isMe && (!fastestThreadReplyToMine || seconds < fastestThreadReplyToMine.seconds)) {
               fastestThreadReplyToMine = candidate;
             }
+            const replyDay = dayBucket(toLocalDateKey(cur.tsMs));
+            if (!replyDay.fastestReply || seconds < replyDay.fastestReply.seconds) {
+              replyDay.fastestReply = { ...candidate, tsMs: next.tsMs };
+            }
           }
           break;
         }
@@ -314,18 +344,21 @@ export async function buildFriendsFromDirectInbox(
           for (const r of reactions) {
             if (!r.ts) continue;
             const seconds = (r.ts - cur.tsMs) / 1000;
-            if (
-              seconds >= 0 &&
-              seconds <= MAX_REACTION_WINDOW_SECONDS &&
-              (!fastestThreadReaction || seconds < fastestThreadReaction.seconds)
-            ) {
-              fastestThreadReaction = {
+            if (seconds >= 0 && seconds <= MAX_REACTION_WINDOW_SECONDS) {
+              const reactionCandidate: ReelReactionHighlight = {
                 seconds,
                 granularitySeconds: 1,
                 emoji: r.emoji || '\u2764\uFE0F',
                 actor: friendName,
                 friendName,
               };
+              if (!fastestThreadReaction || seconds < fastestThreadReaction.seconds) {
+                fastestThreadReaction = reactionCandidate;
+              }
+              const reactionDay = dayBucket(toLocalDateKey(r.ts));
+              if (!reactionDay.fastestReaction || seconds < reactionDay.fastestReaction.seconds) {
+                reactionDay.fastestReaction = { ...reactionCandidate, tsMs: r.ts };
+              }
             }
           }
         }
@@ -409,6 +442,7 @@ export async function buildFriendsFromDirectInbox(
       responseMedianSeconds: reflex ? reflex.medianSeconds : null,
       fastestReelReplySeconds: fastestReply ? fastestReply.seconds : null,
       fastestReelReactionSeconds: fastestThreadReaction ? fastestThreadReaction.seconds : null,
+      highlightDays,
       youHourlyHistogram: youHourly,
       reelDateCounts: reelDates,
       youDateCounts: youDates,

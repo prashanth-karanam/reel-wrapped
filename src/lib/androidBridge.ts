@@ -47,6 +47,12 @@ interface AndroidReelWrappedNative {
   startFeedScan?: () => void;
   /** Opens a hidden background WebView on Your Activity -> Comments. */
   startCommentsActivityScan?: () => void;
+  /** True when Android allows this app to keep running in the background. */
+  isBackgroundUsageAllowed?: () => boolean;
+  /** Opens the Android prompt to allow background usage (battery exemption). */
+  requestBackgroundUsage?: () => void;
+  /** Opens a hidden background WebView on Your Activity -> Watch history. */
+  startWatchHistoryScan?: () => void;
 }
 
 let loginInFlight = false;
@@ -61,6 +67,26 @@ declare global {
 
 export function isAndroidApp(): boolean {
   return typeof window !== 'undefined' && Boolean(window.AndroidReelWrapped);
+}
+
+export function isBackgroundUsageAvailable(): boolean {
+  return isAndroidApp() && Boolean(window.AndroidReelWrapped?.requestBackgroundUsage);
+}
+
+export function isBackgroundUsageAllowed(): boolean {
+  try {
+    return Boolean(window.AndroidReelWrapped?.isBackgroundUsageAllowed?.());
+  } catch {
+    return true;
+  }
+}
+
+export function requestBackgroundUsage(): void {
+  try {
+    window.AndroidReelWrapped?.requestBackgroundUsage?.();
+  } catch {
+    // ignore bridge failures
+  }
 }
 
 export function getAndroidSavedCookies(): string {

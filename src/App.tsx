@@ -12,11 +12,24 @@ import {
   Trophy,
   Upload,
 } from 'lucide-react';
-import type { AccountVault, AiDossierAnalysis, FilterType, FriendDossier, SortField } from './types/reel';
+import type {
+  AccountVault,
+  AiDossierAnalysis,
+  FilterType,
+  FriendDossier,
+  HighlightRangeSelection,
+  SortField,
+} from './types/reel';
 import { filterAndSortFriends } from './lib/filter';
 import { parseInstagramExportFiles } from './lib/instagramParser';
-import { extractInstagramJsonFromZip } from './lib/zipParser';
-import { aggregateGlobalStats, buildHighlightsFallback, computeNightScore, computeRatio } from './lib/telemetry';
+import { extractInstagramJsonFromUnzipped, unzipArchive } from './lib/zipParser';
+import { aggregateGlobalStats, computeNightScore, computeRatio } from './lib/telemetry';
+import { buildHighlightTimeline, computeHighlightsForRange, getHighlightRangeBounds } from './lib/highlights';
+import {
+  androidScanWatchHistory,
+  extractWatchHistoryFromUnzipped,
+  isWatchHistoryScanAvailable,
+} from './lib/watchHistory';
 import {
   deleteAccountVault,
   getActiveAccountKey,
@@ -55,6 +68,9 @@ import {
   androidScanThread,
   getAndroidSavedCookies,
   isAndroidApp,
+  isBackgroundUsageAvailable,
+  isBackgroundUsageAllowed,
+  requestBackgroundUsage,
 } from './lib/androidBridge';
 
 type AppTab = 'leaderboard' | 'dossier' | 'ghost' | 'feed' | 'story';
@@ -112,6 +128,7 @@ function mergeFriendLists(base: FriendDossier[], incoming: FriendDossier[]): Fri
         hasOlder: Boolean(existing.hasOlder || friend.hasOlder),
         scanComplete: Boolean(existing.scanComplete && !existing.hasOlder && !friend.hasOlder),
         historyCursorVer: friend.historyCursorVer || existing.historyCursorVer,
+        highlightDays: existing.highlightDays || friend.highlightDays,
       });
     }
   }
@@ -141,6 +158,10 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [sortBy, setSortBy] = useState<SortField>('totalReels');
+  const [highlightRange, setHighlightRange] = useState<HighlightRangeSelection>({ preset: 'all' });
+  const [isScanningWatch, setIsScanningWatch] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+  const [backgroundAllowed, setBackgroundAllowed] = useState(true);
 
   const [isLoadingBoot, setIsLoadingBoot] = useState(true);
   const [isBusy, setIsBusy] = useState(false);
@@ -279,10 +300,27 @@ export default function App() {
 
   const globalStats = useMemo(() => aggregateGlobalStats(friends), [friends]);
 
-  // Export ZIP imports carry highlights; live sessions and old vaults use the fallback.
+  // Per-day buckets make every Top highlights count fast to recompute for
+  // any range: past week, past month, a custom date range, or all time.
+  const highlightTimeline = useMemo(
+    () => buildHighlightTimeline(friends, activeVault?.watchHistory),
+    [friends, activeVault?.watchHistory]
+  );
+  const highlightRangeBounds = useMemo(
+    () => getHighlightRangeBounds(highlightTimeline),
+    [highlightTimeline]
+  );
   const highlights = useMemo(
-    () => activeVault?.highlights ?? buildHighlightsFallback(friends),
-    [activeVault, friends]
+    () =>
+      computeHighlightsForRange(
+        friends,
+        highlightTimeline,
+        activeVault?.watchHistory,
+        highlightRange,
+        0,
+        Date.now()
+      ),
+    [friends, highlightTimeline, activeVault?.watchHistory, highlightRange]
   );
 
   const persistAndActivateVault = async (vault: AccountVault) => {
@@ -309,7 +347,9 @@ export default function App() {
         setErrorMessage('Please choose the Instagram export .zip file.');
         return;
       }
-      const parsedInputs = await extractInstagramJsonFromZip(zipFile);
+      const unzipped = await unzipArchive(zipFile);
+      const parsedInputs = await extractInstagramJsonFromUnzipped(unzipped);
+      const watchHistory = extractWatchHistoryFromUnzipped(unzipped);
       if (parsedInputs.length === 0) {
         setErrorMessage('No Instagram message files were found inside this ZIP. Make sure it is the export ZIP from Instagram (it contains your_instagram_activity/messages/inbox).');
         return;
@@ -328,6 +368,7 @@ export default function App() {
         updatedAt: Date.now(),
         detectedViewerName: result.detectedViewerName,
         highlights: result.highlights,
+        watchHistory: watchHistory || null,
         friends: result.friends,
       };
       await persistAndActivateVault(vault);
@@ -851,6 +892,44 @@ export default function App() {
     void scanReelsDeep(activeVault.accountKey, cookie);
   };
 
+  /** Reads Instagram's Watch history (reels watched) via the hidden Android page. */
+  const handleScanWatchHistory = async () => {
+    if (!activeVault || isScanningWatch) return;
+    setWatchError(null);
+    setIsScanningWatch(true);
+    try {
+      const res = await androidScanWatchHistory();
+      if (!res.ok) {
+        if (res.loginRequired) {
+          setSessionIssue(`${res.message} Sign in again and the watch history check will work.`);
+        } else {
+          setWatchError(res.message);
+        }
+        return;
+      }
+      // Re-read the vault: the background reel scan may have saved newer data.
+      const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
+      const updated: AccountVault = {
+        ...latest,
+        updatedAt: Date.now(),
+        watchHistory: res.record,
+      };
+      await saveAccountVault(updated);
+      setActiveVault((prev) => (prev && prev.accountKey === updated.accountKey ? updated : prev));
+      setVaults(await listSavedVaults());
+      showToast(`Watched ${res.record.reelsWatched.toLocaleString()} reels from watch history`);
+    } catch (err: any) {
+      setWatchError(err?.message || 'Could not read your watch history.');
+    } finally {
+      setIsScanningWatch(false);
+    }
+  };
+
+  /** Asks Android to let the app finish long scans in the background. */
+  const handleAllowBackgroundUse = () => {
+    requestBackgroundUsage();
+  };
+
   /** Opens the native feed reader, scores what it saw, and saves the result. */
   const handleScanFeed = async (targetCount: number) => {
     if (!activeVault || isScanningFeed || isTutorialOpen) return;
@@ -941,6 +1020,24 @@ export default function App() {
       setIsScanningComments(false);
     }
   };
+
+  // Refresh the Android background-use status when the app comes back to the front.
+  useEffect(() => {
+    const refresh = () => {
+      if (!isBackgroundUsageAvailable()) {
+        setBackgroundAllowed(true);
+        return;
+      }
+      setBackgroundAllowed(isBackgroundUsageAllowed());
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
 
   // Keeps scanning on its own while a live session exists and data is missing.
   useEffect(() => {
@@ -1165,6 +1262,21 @@ export default function App() {
                   filteredFriends={filteredFriends}
                   globalStats={globalStats}
                   highlights={highlights}
+                  highlightRange={highlightRange}
+                  highlightRangeBounds={highlightRangeBounds}
+                  onHighlightRangeChange={setHighlightRange}
+                  canScanWatchHistory={
+                    isAndroidApp() &&
+                    activeVault.source === 'live_session' &&
+                    isWatchHistoryScanAvailable()
+                  }
+                  isScanningWatch={isScanningWatch}
+                  watchError={watchError}
+                  onScanWatchHistory={handleScanWatchHistory}
+                  showBackgroundPrompt={
+                    isBackgroundUsageAvailable() && !backgroundAllowed && isScanningReels
+                  }
+                  onAllowBackgroundUse={handleAllowBackgroundUse}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
                   activeFilter={activeFilter}

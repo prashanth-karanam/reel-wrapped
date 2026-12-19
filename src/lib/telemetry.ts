@@ -13,6 +13,13 @@ export interface StreakStats {
   streakLabel: string;
 }
 
+export function toLocalDateKey(tsMs: number): string {
+  const d = new Date(tsMs);
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${month}-${day}`;
+}
+
 export function formatNum(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '0';
   return new Intl.NumberFormat('en-US').format(n);
@@ -295,6 +302,7 @@ export function buildHighlightsFallback(friends: FriendDossier[]): ExportHighlig
     topSendDate: topDate(sendDateMap),
     totalReels,
     reelsSent,
+    reelsReceived: Math.max(0, totalReels - reelsSent),
   };
 }
 

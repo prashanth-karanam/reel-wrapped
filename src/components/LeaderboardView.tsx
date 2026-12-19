@@ -13,9 +13,20 @@ import {
   Send,
   Smile,
   Zap,
+  Eye,
+  Heart,
+  BatteryCharging,
 } from 'lucide-react';
-import type { ExportHighlights, FilterType, FriendDossier, GlobalStats, SortField } from '../types/reel';
+import type {
+  ExportHighlights,
+  FilterType,
+  FriendDossier,
+  GlobalStats,
+  HighlightRangeSelection,
+  SortField,
+} from '../types/reel';
 import { formatDateKey, formatHourLabel, formatNum, formatReactionTime } from '../lib/telemetry';
+import { resolveHighlightRange } from '../lib/highlights';
 import { friendNeedsDeepScan } from '../lib/directInboxParser';
 import { AnimatedNumber } from './AnimatedNumber';
 import { Avatar } from './Avatar';
@@ -25,6 +36,15 @@ interface LeaderboardViewProps {
   filteredFriends: FriendDossier[];
   globalStats: GlobalStats;
   highlights: ExportHighlights;
+  highlightRange: HighlightRangeSelection;
+  highlightRangeBounds?: { minDate: string | null; maxDate: string | null };
+  onHighlightRangeChange: (range: HighlightRangeSelection) => void;
+  canScanWatchHistory?: boolean;
+  isScanningWatch?: boolean;
+  watchError?: string | null;
+  onScanWatchHistory?: () => void;
+  showBackgroundPrompt?: boolean;
+  onAllowBackgroundUse?: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   activeFilter: FilterType;
@@ -69,14 +89,17 @@ interface HighlightTile {
 }
 
 /**
- * FLIP animation for rank changes: rows slide from their old spot to the new
- * one, and moved rows get a short, soft background flash. Live scans update
- * totals and ranks, so the board moves without jumping. Reduced motion is respected.
+ * FLIP animation for rank changes: rows slide smoothly from their old spot to
+ * the new one. It runs only when the row order changes, measures layout
+ * positions (offsetTop, so page scroll and running transforms never corrupt
+ * them) and retargets a row mid-flight from its current visual position.
+ * This stops the flicker during fast live-scan updates. Reduced motion is respected.
  */
 function useLeaderboardFlip(friends: FriendDossier[]) {
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const prevTops = useRef(new Map<string, number>());
-  const orderKey = friends.map((f) => `${f.id}:${f.totalReels}`).join('|');
+  const animations = useRef(new Map<string, Animation>());
+  const orderKey = friends.map((f) => f.id).join('|');
 
   useLayoutEffect(() => {
     if (typeof window === 'undefined') return;
@@ -84,25 +107,47 @@ function useLeaderboardFlip(friends: FriendDossier[]) {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const nextTops = new Map<string, number>();
+    const moves: Array<{ id: string; el: HTMLDivElement; start: number }> = [];
+
+    // Read every row first so reads and writes do not force extra layouts.
     for (const f of friends) {
       const el = rowRefs.current.get(f.id);
       if (!el) continue;
-      const top = el.getBoundingClientRect().top;
+      const top = el.offsetTop;
       nextTops.set(f.id, top);
       const prev = prevTops.current.get(f.id);
-      if (!reduce && prev !== undefined && Math.abs(prev - top) > 1) {
-        const delta = prev - top;
-        if (typeof el.animate === 'function') {
-          el.animate(
-            [{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }],
-            { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-          );
+      const running = animations.current.get(f.id);
+      if (reduce || prev === undefined) continue;
+      let currentOffset = 0;
+      if (running) {
+        try {
+          const matrix = getComputedStyle(el).transform;
+          if (matrix && matrix !== 'none') currentOffset = new DOMMatrixReadOnly(matrix).m42;
+        } catch {
+          currentOffset = 0;
         }
-        el.classList.remove('row-flash');
-        void el.offsetWidth;
-        el.classList.add('row-flash');
-        window.setTimeout(() => el.classList.remove('row-flash'), 1100);
       }
+      const start = prev - top + currentOffset;
+      if (Math.abs(start) >= 0.5) moves.push({ id: f.id, el, start });
+    }
+
+    // Stop old animations before starting the new ones, so rows never stack motion.
+    for (const anim of animations.current.values()) anim.cancel();
+    animations.current.clear();
+
+    for (const { id, el, start } of moves) {
+      if (typeof el.animate !== 'function') continue;
+      const anim = el.animate(
+        [
+          { transform: `translate3d(0, ${start}px, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      );
+      animations.current.set(id, anim);
+      anim.onfinish = () => {
+        if (animations.current.get(id) === anim) animations.current.delete(id);
+      };
     }
     prevTops.current = nextTops;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -110,7 +155,11 @@ function useLeaderboardFlip(friends: FriendDossier[]) {
 
   return (id: string) => (el: HTMLDivElement | null) => {
     if (el) rowRefs.current.set(id, el);
-    else rowRefs.current.delete(id);
+    else {
+      rowRefs.current.delete(id);
+      animations.current.get(id)?.cancel();
+      animations.current.delete(id);
+    }
   };
 }
 
@@ -119,6 +168,15 @@ export function LeaderboardView({
   filteredFriends,
   globalStats,
   highlights,
+  highlightRange,
+  highlightRangeBounds,
+  onHighlightRangeChange,
+  canScanWatchHistory = false,
+  isScanningWatch = false,
+  watchError = null,
+  onScanWatchHistory,
+  showBackgroundPrompt = false,
+  onAllowBackgroundUse,
   searchQuery,
   onSearchChange,
   activeFilter,
@@ -154,6 +212,61 @@ export function LeaderboardView({
   const tiles: HighlightTile[] = [];
   const reaction = highlights.fastestReelReaction;
   const reply = highlights.fastestReelReply;
+  const resolvedRange = resolveHighlightRange(highlightRange, Date.now(), highlightRangeBounds);
+  const reelsReceived =
+    highlights.reelsReceived ?? Math.max(0, highlights.totalReels - highlights.reelsSent);
+  const reelsWatched = highlights.reelsWatched ?? 0;
+  const watchAvailable = highlights.reelsWatched !== undefined;
+  const emojiTypeCount = highlights.emojiStats.length;
+  const rangeEmpty = resolvedRange.preset !== 'all' && highlights.totalReels === 0 && highlights.totalReactions === 0 && reelsWatched === 0;
+
+  // Count tiles first: every headline total is visible at a glance.
+  tiles.push({
+    key: 'count-total',
+    label: 'Reels exchanged',
+    icon: <Send className="w-3.5 h-3.5 text-slate-500" />,
+    value: <AnimatedNumber value={highlights.totalReels} />,
+    sub: 'Across all chats in this range',
+  });
+  tiles.push({
+    key: 'count-sent',
+    label: 'Reels you sent',
+    icon: <Send className="w-3.5 h-3.5 text-indigo-500" />,
+    value: <AnimatedNumber value={highlights.reelsSent} />,
+    sub: `${formatNum(reelsReceived)} received from friends`,
+  });
+  tiles.push({
+    key: 'count-received',
+    label: 'Reels received',
+    icon: <ArrowRight className="w-3.5 h-3.5 text-rose-500" />,
+    value: <AnimatedNumber value={reelsReceived} />,
+    sub: 'Shared with you in chats',
+  });
+  tiles.push({
+    key: 'count-reactions',
+    label: 'Emoji reactions',
+    icon: <Smile className="w-3.5 h-3.5 text-amber-500" />,
+    value: <AnimatedNumber value={highlights.totalReactions} />,
+    sub: `${formatNum(emojiTypeCount)} emoji type${emojiTypeCount === 1 ? '' : 's'}`,
+  });
+  tiles.push({
+    key: 'count-watched',
+    label: 'Reels watched',
+    icon: <Eye className="w-3.5 h-3.5 text-sky-600" />,
+    value: watchAvailable ? <AnimatedNumber value={reelsWatched} /> : '—',
+    sub: watchAvailable
+      ? 'From watch history'
+      : 'Use Check watch history or import a full export ZIP',
+  });
+  if (highlights.reelsLiked !== undefined) {
+    tiles.push({
+      key: 'count-liked',
+      label: 'Reels you liked',
+      icon: <Heart className="w-3.5 h-3.5 text-rose-500" />,
+      value: <AnimatedNumber value={highlights.reelsLiked} />,
+      sub: 'From your likes',
+    });
+  }
 
   if (reaction || reply) {
     if (reaction) {
@@ -230,6 +343,26 @@ export function LeaderboardView({
 
   return (
     <div className="space-y-6">
+      {/* Android background usage prompt so long scans do not pause in the background. */}
+      {showBackgroundPrompt && onAllowBackgroundUse && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-[11px] sm:text-xs text-indigo-900 leading-relaxed">
+          <BatteryCharging className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600" />
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <p>
+              <strong className="font-semibold">Allow background usage</strong> so long reel scans keep running while
+              InstaOne is in the background or the screen is off.
+            </p>
+            <button
+              type="button"
+              onClick={onAllowBackgroundUse}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Allow background use
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Wait note: live scans and large export ZIPs take time. */}
       <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200/80 bg-amber-50/70 px-4 py-3 text-[11px] sm:text-xs text-amber-900 leading-relaxed">
         <Info className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
@@ -295,14 +428,117 @@ export function LeaderboardView({
 
       {tiles.length > 0 && (
         <section
-          aria-label="Top highlights from your export"
+          aria-label="Top highlights"
           className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4"
         >
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-sm font-display font-bold text-slate-900">Top highlights</h3>
-            <span className="text-[11px] font-mono text-slate-400">from all chats in this vault</span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
+              <h3 className="text-sm font-display font-bold text-slate-900">Top highlights</h3>
+              <span className="text-[11px] font-mono text-slate-400">· {resolvedRange.label}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start sm:self-auto">
+              {([
+                { preset: 'all', label: 'All time' },
+                { preset: 'week', label: 'Past week' },
+                { preset: 'month', label: 'Past month' },
+                { preset: 'custom', label: 'Date range' },
+              ] as const).map((opt) => {
+                const active = highlightRange.preset === opt.preset;
+                return (
+                  <button
+                    key={opt.preset}
+                    type="button"
+                    onClick={() =>
+                      onHighlightRangeChange(
+                        opt.preset === 'custom'
+                          ? {
+                              preset: 'custom',
+                              from: highlightRange.from || highlightRangeBounds?.minDate || undefined,
+                              to: highlightRange.to || highlightRangeBounds?.maxDate || undefined,
+                            }
+                          : { preset: opt.preset }
+                      )
+                    }
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+
+          {highlightRange.preset === 'custom' && (
+            <div className="flex flex-wrap items-end gap-2.5 text-[11px] text-slate-600">
+              <label className="flex flex-col gap-1">
+                <span className="font-medium">From</span>
+                <input
+                  type="date"
+                  value={highlightRange.from || ''}
+                  min={highlightRangeBounds?.minDate || undefined}
+                  max={highlightRange.to || highlightRangeBounds?.maxDate || undefined}
+                  onChange={(e) =>
+                    onHighlightRangeChange({ ...highlightRange, preset: 'custom', from: e.target.value })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/25"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="font-medium">To</span>
+                <input
+                  type="date"
+                  value={highlightRange.to || ''}
+                  min={highlightRange.from || highlightRangeBounds?.minDate || undefined}
+                  max={highlightRangeBounds?.maxDate || undefined}
+                  onChange={(e) =>
+                    onHighlightRangeChange({ ...highlightRange, preset: 'custom', to: e.target.value })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-rose-500/25"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => onHighlightRangeChange({ preset: 'all' })}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
+          {canScanWatchHistory && onScanWatchHistory && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isScanningWatch}
+                onClick={onScanWatchHistory}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isScanningWatch ? 'animate-spin' : ''}`} />
+                <span>{isScanningWatch ? 'Checking watch history…' : 'Check watch history'}</span>
+              </button>
+              <span className="text-[10px] text-slate-400">
+                Uses Instagram&apos;s Watch history tab. Last 30 days there; full export ZIP goes back further.
+              </span>
+            </div>
+          )}
+          {watchError && (
+            <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              {watchError}
+            </p>
+          )}
+
+          {rangeEmpty && (
+            <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5">
+              No activity found in this range. Pick a wider range or clear the dates.
+            </p>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3">
             {tiles.map((tile) => (
               <div
                 key={tile.key}
@@ -321,6 +557,27 @@ export function LeaderboardView({
               </div>
             ))}
           </div>
+
+          {highlights.emojiStats.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-medium text-slate-500">All emoji reaction counts</p>
+              <div className="flex flex-wrap gap-1.5">
+                {highlights.emojiStats.map((stat, idx) => (
+                  <span
+                    key={stat.emoji}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs tabular-nums ${
+                      idx === 0
+                        ? 'border-rose-200 bg-rose-50 text-rose-700 font-semibold'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <span className="text-sm leading-none">{stat.emoji}</span>
+                    <span className="font-mono">{formatNum(stat.count)}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
       )}
 

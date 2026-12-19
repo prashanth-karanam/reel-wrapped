@@ -26,6 +26,67 @@ export interface ReelReplyHighlight {
   friendName: string;
 }
 
+export interface TimedReelReactionHighlight extends ReelReactionHighlight {
+  /** Local event time, used for time-range filtering. */
+  tsMs: number;
+}
+
+export interface TimedReelReplyHighlight extends ReelReplyHighlight {
+  tsMs: number;
+}
+
+/** Per-day highlight counters so any time range can be recomputed quickly. */
+export interface HighlightDayBucket {
+  reels: number;
+  sent: number;
+  reactions: number;
+  emojis: Record<string, number>;
+  watched: number;
+  /** Reels shared per hour (24 entries). */
+  hours: number[];
+  /** Reels you sent per hour (24 entries). */
+  sendHours: number[];
+  fastestReaction: TimedReelReactionHighlight | null;
+  fastestReply: TimedReelReplyHighlight | null;
+}
+
+export interface HighlightTimeline {
+  days: Record<string, HighlightDayBucket>;
+  /** True when day buckets carry full per-emoji reaction counts. */
+  hasReactionDays: boolean;
+  /** True when day buckets carry fastest reaction/reply events. */
+  hasFastestDays: boolean;
+}
+
+export type HighlightRangePreset = 'all' | 'week' | 'month' | 'custom';
+
+export interface HighlightRangeSelection {
+  preset: HighlightRangePreset;
+  /** YYYY-MM-DD, used when preset is 'custom'. */
+  from?: string;
+  to?: string;
+}
+
+/** Reels watched, read from the export's videos_watched file or Watch history. */
+export interface WatchHistoryRecord {
+  totalWatched: number;
+  reelsWatched: number;
+  /** Local date key -> reels watched on that day. */
+  days: Record<string, number>;
+  firstDate?: string;
+  lastDate?: string;
+  updatedAt: number;
+  source: 'export_zip' | 'live_scan';
+  items?: Array<{
+    code?: string;
+    author?: string;
+    title?: string;
+    link?: string;
+    time?: string;
+    timestampMs?: number;
+  }>;
+}
+
 /** Whole-export highlights computed once from every chat in the ZIP. */
 export interface ExportHighlights {
   /** Emoji reaction totals across all chats, highest first (capped list). */
@@ -39,6 +100,14 @@ export interface ExportHighlights {
   topSendDate: { date: string; count: number } | null;
   totalReels: number;
   reelsSent: number;
+  /** Reels shared with you (total minus sent). */
+  reelsReceived?: number;
+  /** Reels watched from watch history / videos watched, when available. */
+  reelsWatched?: number;
+  /** Liked reels count, when available. */
+  reelsLiked?: number;
+  /** Messages scanned, for all-time totals. */
+  totalMessages?: number;
 }
 
 export interface HashtagStat {
@@ -115,6 +184,8 @@ export interface FriendDossier {
   fastestReelReplySeconds?: number | null;
   /** Fastest emoji reaction on one of your Reels in this chat, in seconds. */
   fastestReelReactionSeconds?: number | null;
+  /** Per-day highlight counters for time-range filtering. */
+  highlightDays?: Record<string, HighlightDayBucket>;
   /** Per-hour count of reels you sent in this chat (24 entries). */
   youHourlyHistogram?: number[];
   /** Local date key -> reels shared in this chat on that day. */
@@ -222,6 +293,8 @@ export interface AccountVault {
   commentCheck?: CommentCheckRecord | null;
   /** Whole-export highlights from an imported export ZIP. */
   highlights?: ExportHighlights;
+  /** Reels watched from watch history (live scan) or videos_watched (export). */
+  watchHistory?: WatchHistoryRecord | null;
   friends: FriendDossier[];
 }
 

@@ -14,7 +14,15 @@ import {
   computeResponseReflex,
   computeStreakStats,
   formatNum,
+  toLocalDateKey,
 } from './telemetry';
+import { buildHighlightTimeline, computeHighlightsForRange, resolveHighlightRange } from './highlights';
+import {
+  extractWatchHistoryFromUnzipped,
+  parseWatchHistoryHtml,
+  parseWatchHistoryJson,
+  summarizeWatchEntries,
+} from './watchHistory';
 import { parseInstagramExportFiles } from './instagramParser';
 import { extractInstagramJsonFromZip } from './zipParser';
 import { buildGeminiPrompt, generateLocalAiRoast } from './aiRoast';
@@ -658,4 +666,223 @@ test('live direct inbox dossiers feed the Top highlights fallback', async () => 
   assert.ok(h.busiestReelDate);
   assert.equal(h.topSendHour?.count, 2);
   assert.ok(h.topSendDate);
+});
+
+test('top highlights show all counts, watch history and time ranges work', async () => {
+  const base = Date.UTC(2026, 11, 8, 10, 0, 0);
+  const inbox = {
+    viewer: { pk: '1', username: 'me' },
+    inbox: {
+      threads: [
+        {
+          thread_id: 't1',
+          thread_title: 'Alex',
+          users: [{ pk: '2', username: 'alex', full_name: 'Alex' }],
+          items: [
+            {
+              item_id: 'm1',
+              user_id: '1',
+              timestamp: base,
+              item_type: 'xma_media_share',
+              xma_media_share: [{ target_url: 'https://www.instagram.com/reel/AAA/' }],
+            },
+            { item_id: 'm2', user_id: '2', timestamp: base + 30000, item_type: 'text', text: 'lol' },
+            {
+              item_id: 'm3',
+              user_id: '1',
+              timestamp: base + 86400000,
+              item_type: 'xma_media_share',
+              xma_media_share: [{ target_url: 'https://www.instagram.com/reel/CCC/' }],
+              reactions: { emojis: [{ emoji: '💀', timestamp: base + 86400000 + 20000 }] },
+            },
+            {
+              item_id: 'm4',
+              user_id: '2',
+              timestamp: base + 86400000 + 40000,
+              item_type: 'xma_media_share',
+              xma_media_share: [{ target_url: 'https://www.instagram.com/reel/DDD/' }],
+            },
+          ],
+          has_older: false,
+        },
+      ],
+    },
+  };
+  const built = await buildFriendsFromDirectInbox(inbox, '1', 0, async () => ({ status: 0, json: null }));
+  const friend = built.friends[0];
+  assert.ok(friend.highlightDays && Object.keys(friend.highlightDays).length === 2);
+  const now = base + 2 * 86400000;
+  const watchHistory = summarizeWatchEntries(
+    [
+      { code: 'W1', timestampMs: base + 1000 },
+      { code: 'W2', timestampMs: base + 86400000 + 1000 },
+      { code: 'W3', timestampMs: base + 86400000 + 2000 },
+    ],
+    'export_zip',
+    now
+  );
+  assert.ok(watchHistory);
+  assert.equal(watchHistory!.reelsWatched, 3);
+
+  const timeline = buildHighlightTimeline(built.friends, watchHistory);
+  const all = computeHighlightsForRange(
+    built.friends,
+    timeline,
+    watchHistory,
+    { preset: 'all' },
+    4,
+    now
+  );
+  assert.equal(all.totalReels, 3);
+  assert.equal(all.reelsSent, 2);
+  assert.equal(all.reelsReceived, 1);
+  assert.equal(all.reelsWatched, 3);
+  assert.equal(all.totalReactions, 1);
+  assert.equal(all.reelsLiked, 4);
+  assert.equal(all.fastestReelReply?.seconds, 30);
+  assert.equal(all.fastestReelReaction?.seconds, 20);
+  assert.equal(all.emojiStats[0].emoji, '💀');
+  assert.ok(all.busiestReelDate && all.busiestReelHour);
+
+  const dayOne = toLocalDateKey(base);
+  const dayTwo = toLocalDateKey(base + 86400000);
+  const justDayOne = computeHighlightsForRange(
+    built.friends,
+    timeline,
+    watchHistory,
+    { preset: 'custom', from: dayOne, to: dayOne },
+    0,
+    now
+  );
+  assert.equal(justDayOne.totalReels, 1);
+  assert.equal(justDayOne.reelsSent, 1);
+  assert.equal(justDayOne.reelsWatched, 1);
+  assert.equal(justDayOne.totalReactions, 0);
+
+  // Reversed custom dates are swapped, and invalid dates fall back safely.
+  const swapped = resolveHighlightRange(
+    { preset: 'custom', from: dayTwo, to: dayOne },
+    now,
+    { minDate: dayOne, maxDate: dayTwo }
+  );
+  assert.equal(swapped.from, dayOne);
+  assert.equal(swapped.to, dayTwo);
+  const bad = resolveHighlightRange({ preset: 'custom', from: 'nope', to: '2026-99-99' }, now, undefined);
+  assert.equal(bad.from, null);
+  assert.equal(bad.to, null);
+
+  const emptyRange = computeHighlightsForRange(
+    built.friends,
+    timeline,
+    watchHistory,
+    { preset: 'custom', from: '2020-01-01', to: '2020-01-02' },
+    0,
+    now
+  );
+  assert.equal(emptyRange.totalReels, 0);
+  assert.equal(emptyRange.reelsWatched, 0);
+  assert.equal(emptyRange.emojiStats.length, 0);
+
+  const week = resolveHighlightRange({ preset: 'week' }, now, undefined);
+  assert.equal(week.to, toLocalDateKey(now));
+  const month = resolveHighlightRange({ preset: 'month' }, now, undefined);
+  assert.equal(month.to, toLocalDateKey(now));
+});
+
+test('watch history HTML, JSON and ZIP parsing count reels watched with dates', async () => {
+  const html = `<main>
+    <div class="pam _3-95"><div class="_3-95 _a6-p"><table>
+      <tr><td colspan="2" class="_a6_q">URL<div><a href="https://www.instagram.com/reel/H1/"></a></div></td></tr>
+      <tr><td class="_a6_q">Caption</td><td class="_2piu">Cat reel</td></tr>
+    </table></div><div class="_3-94 _a6-o">Dec 08, 2026 5:11 am</div></div>
+  </main>`;
+  const parsedHtml = parseWatchHistoryHtml(html);
+  assert.equal(parsedHtml.length, 1);
+  assert.equal(parsedHtml[0].code, 'H1');
+  assert.ok(parsedHtml[0].timestampMs > 0);
+
+  const json = JSON.stringify([
+    {
+      title: 'Reel one',
+      string_map_data: {
+        URL: { href: 'https://www.instagram.com/reel/J1/' },
+        Time: { timestamp: 1795934444 },
+      },
+    },
+    {
+      label_values: [
+        { label: 'URL', href: 'https://www.instagram.com/reel/J2/' },
+        { label: 'Time', value: 'Dec 08, 2026 5:11 am' },
+      ],
+    },
+  ]);
+  const parsedJson = parseWatchHistoryJson(json);
+  assert.equal(parsedJson.length, 2);
+
+  const duplicated = summarizeWatchEntries(
+    [...parsedHtml, ...parsedHtml, ...parsedJson],
+    'export_zip'
+  );
+  assert.equal(duplicated?.reelsWatched, 3);
+  assert.ok(Object.keys(duplicated?.days || {}).length >= 1);
+
+  const fromZip = extractWatchHistoryFromUnzipped({
+    'ads_information/ads_and_topics/videos_watched.html': strToU8(html),
+  });
+  assert.equal(fromZip?.reelsWatched, 1);
+  assert.equal(fromZip?.source, 'export_zip');
+});
+
+test('ZIP export highlights include per-day buckets for range filtering', () => {
+  const ts = Date.UTC(2026, 11, 8, 12, 0, 0);
+  const parsed = parseInstagramExportFiles(
+    [
+      {
+        fileName: 'message_1.json',
+        data: {
+          participants: [{ name: 'Alex' }, { name: 'Me' }],
+          messages: [
+            {
+              sender_name: 'Me',
+              timestamp_ms: ts,
+              share: { link: 'https://www.instagram.com/reel/R1/' },
+              reactions: [{ reaction: '🔥' }],
+            },
+            {
+              sender_name: 'Alex',
+              timestamp_ms: ts + 90000,
+              share: { link: 'https://www.instagram.com/reel/R2/' },
+            },
+          ],
+        },
+      },
+    ],
+    { viewerName: 'Me', nowMs: ts + 100000 }
+  );
+  const key = toLocalDateKey(ts);
+  assert.ok(parsed.friends[0].highlightDays?.[key]);
+  const timeline = buildHighlightTimeline(parsed.friends, null);
+  const all = computeHighlightsForRange(
+    parsed.friends,
+    timeline,
+    null,
+    { preset: 'all' },
+    0,
+    ts + 100000
+  );
+  assert.equal(all.totalReels, 2);
+  assert.equal(all.reelsSent, 1);
+  assert.equal(all.reelsReceived, 1);
+  assert.equal(all.totalReactions, 1);
+  assert.equal(all.emojiStats[0].emoji, '🔥');
+  const sameDay = computeHighlightsForRange(
+    parsed.friends,
+    timeline,
+    null,
+    { preset: 'custom', from: key, to: key },
+    0,
+    ts + 100000
+  );
+  assert.equal(sameDay.totalReels, 2);
+  assert.equal(sameDay.fastestReelReply?.seconds, 90);
 });

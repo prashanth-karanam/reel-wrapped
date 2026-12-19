@@ -7,11 +7,12 @@ export function isNeededExportFile(name: string): boolean {
   const lower = String(name || '').toLowerCase().replace(/\\/g, '/');
   if (!lower || lower.endsWith('/') || lower.includes('__macosx')) return false;
   if (lower.endsWith('.json')) return true;
-  return (
-    lower.endsWith('.html') &&
-    lower.includes('/messages/inbox/') &&
-    /\/message[^/]*\.html$/.test(lower)
-  );
+  if (!lower.endsWith('.html')) return false;
+  if (lower.includes('/messages/inbox/') && /\/message[^/]*\.html$/.test(lower)) {
+    return true;
+  }
+  // Watch history pages (export's videos_watched / watch_history / viewed_reels).
+  return /(?:^|\/)(?:watch_history|watched_videos|viewed_reels|videos_watched)\.html$/.test(lower);
 }
 
 function describeZipError(message: string): string {

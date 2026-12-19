@@ -2,9 +2,11 @@ import type {
   ExportHighlights,
   FriendDossier,
   GhostMessage,
+  HighlightDayBucket,
   ReelReactionHighlight,
   ReelReplyHighlight,
 } from '../types/reel';
+import { createEmptyDayBucket } from './highlights';
 import { decodeIgMojibake, extractReelShortcode } from './mojibake';
 import { normalizeEmoji } from './htmlExportParser';
 import {
@@ -305,6 +307,11 @@ export function parseInstagramExportFiles(
     const hashtagMap: Record<string, number> = {};
     const turns: TurnTimestamp[] = [];
     const ghostMessages: GhostMessage[] = [];
+    const highlightDays: Record<string, HighlightDayBucket> = {};
+    const dayBucket = (dateKey: string): HighlightDayBucket => {
+      if (!highlightDays[dateKey]) highlightDays[dateKey] = createEmptyDayBucket();
+      return highlightDays[dateKey];
+    };
     const isHtmlThread = bucket.messages.some((m) => Boolean(m.fromHtml));
 
     const sortedMsgs = [...bucket.messages].sort(
@@ -336,13 +343,25 @@ export function parseInstagramExportFiles(
           // a later "Reacted X to your message" message. Count the event only.
           if (fromHtml && isMe) continue;
           emojiMap[emoji] = (emojiMap[emoji] || 0) + 1;
+          if (tsMs > 0) {
+            const rb = dayBucket(toLocalDateKey(tsMs));
+            rb.emojis[emoji] = (rb.emojis[emoji] || 0) + 1;
+            rb.reactions += 1;
+          }
         }
       }
       if (reactMatch || isLikedMessage) {
         const emoji = reactMatch
           ? normalizeEmoji(decodeIgMojibake(reactMatch[1]))
           : '\u2764\uFE0F';
-        if (emoji) emojiMap[emoji] = (emojiMap[emoji] || 0) + 1;
+        if (emoji) {
+          emojiMap[emoji] = (emojiMap[emoji] || 0) + 1;
+          if (tsMs > 0) {
+            const rb = dayBucket(toLocalDateKey(tsMs));
+            rb.emojis[emoji] = (rb.emojis[emoji] || 0) + 1;
+            rb.reactions += 1;
+          }
+        }
       }
 
       const reel = isReelMessage(msg);
@@ -360,9 +379,14 @@ export function parseInstagramExportFiles(
           hourly[hour]++;
           daySet.add(Math.floor(tsMs / 86400000));
           const dateKey = toLocalDateKey(tsMs);
+          const reelDay = dayBucket(dateKey);
+          reelDay.reels += 1;
+          reelDay.hours[hour] += 1;
           globalHourReels[hour] += 1;
           bumpCounter(globalDateReels, dateKey);
           if (isMe) {
+            reelDay.sent += 1;
+            reelDay.sendHours[hour] += 1;
             globalSendHour[hour] += 1;
             bumpCounter(globalSendDateReels, dateKey);
           }
@@ -461,12 +485,8 @@ export function parseInstagramExportFiles(
           if (target.reactionEvent || !target.isMe) continue;
           if (target.isReel) {
             const seconds = (cur.tsMs - target.tsMs) / 1000;
-            if (
-              seconds >= 0 &&
-              seconds <= MAX_REACTION_WINDOW_SECONDS &&
-              (!fastestThreadReaction || seconds < fastestThreadReaction.seconds)
-            ) {
-              fastestThreadReaction = {
+            if (seconds >= 0 && seconds <= MAX_REACTION_WINDOW_SECONDS) {
+              const reactionCandidate: ReelReactionHighlight = {
                 seconds,
                 granularitySeconds,
                 emoji: cur.emoji || '\u2764\uFE0F',
@@ -474,6 +494,13 @@ export function parseInstagramExportFiles(
                 friendName: displayName,
                 reelUrl: target.reelUrl,
               };
+              if (!fastestThreadReaction || seconds < fastestThreadReaction.seconds) {
+                fastestThreadReaction = reactionCandidate;
+              }
+              const dayB = dayBucket(toLocalDateKey(cur.tsMs));
+              if (!dayB.fastestReaction || seconds < dayB.fastestReaction.seconds) {
+                dayB.fastestReaction = { ...reactionCandidate, tsMs: cur.tsMs };
+              }
             }
           }
           break;
@@ -498,6 +525,10 @@ export function parseInstagramExportFiles(
           }
           if (cur.isMe && (!fastestThreadReplyToMine || seconds < fastestThreadReplyToMine.seconds)) {
             fastestThreadReplyToMine = candidate;
+          }
+          const replyDay = dayBucket(toLocalDateKey(cur.tsMs));
+          if (!replyDay.fastestReply || seconds < replyDay.fastestReply.seconds) {
+            replyDay.fastestReply = { ...candidate, tsMs: next.tsMs };
           }
         }
         break;
@@ -590,6 +621,7 @@ export function parseInstagramExportFiles(
       responseMedianSeconds: reflex ? reflex.medianSeconds : null,
       fastestReelReplySeconds: fastestThreadReply ? fastestThreadReply.seconds : null,
       fastestReelReactionSeconds: fastestThreadReaction ? fastestThreadReaction.seconds : null,
+      highlightDays,
       seenStatus: 'Archived JSON Export',
       unseenCount: 0,
       hourlyHistogram: hourly,
@@ -628,6 +660,7 @@ export function parseInstagramExportFiles(
     topSendDate: sendDate ? { date: sendDate.key, count: sendDate.count } : null,
     totalReels: globalTotalReels,
     reelsSent: globalReelsSent,
+    reelsReceived: Math.max(0, globalTotalReels - globalReelsSent),
   };
 
   return {

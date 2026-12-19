@@ -21,7 +21,7 @@ export function AnimatedNumber({
   value,
   format = defaultFormat,
   className = '',
-  durationMs = 700,
+  durationMs = 340,
 }: AnimatedNumberProps) {
   const safeValue = Number.isFinite(value) ? Math.round(value) : 0;
   const [display, setDisplay] = useState(0);

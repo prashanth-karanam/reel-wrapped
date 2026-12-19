@@ -296,6 +296,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         destroyFeedWebView();
         destroyCommentsWebView();
+        destroyWatchWebView();
         if (activeLoginSession != null) {
             activeLoginSession.dismissSilently();
             activeLoginSession = null;
@@ -790,6 +791,60 @@ public class MainActivity extends Activity {
             Log.i(TAG, "JS requested comments activity scan");
             appendDiag("startCommentsActivityScan");
             runOnUiThread(() -> openCommentsActivityScan());
+        }
+
+        @JavascriptInterface
+        public void startWatchHistoryScan() {
+            Log.i(TAG, "JS requested watch history scan");
+            runOnUiThread(() -> openWatchHistoryScan());
+        }
+
+        @JavascriptInterface
+        public boolean isBackgroundUsageAllowed() {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    android.os.PowerManager pm =
+                            (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                    return pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+                }
+            } catch (Exception ignored) {
+            }
+            return true;
+        }
+
+        @JavascriptInterface
+        public void requestBackgroundUsage() {
+            runOnUiThread(() -> {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        android.os.PowerManager pm =
+                                (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                        if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                            Toast.makeText(MainActivity.this,
+                                    "Background usage is already allowed.", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        Intent intent = new Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                        intent.setData(Uri.parse("package:" + getPackageName()));
+                        try {
+                            startActivity(intent);
+                        } catch (Exception e) {
+                            startActivity(new Intent(
+                                    android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        }
+                        return;
+                    }
+                    Toast.makeText(MainActivity.this,
+                            "This Android version already allows background use.", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(
+                                android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
@@ -1961,6 +2016,233 @@ public class MainActivity extends Activity {
                   window.__rwComments.scrolls += 1;
                 }
                 return window.__rwComments.items.length;
+              };
+            })();
+            """;
+
+    // ---------------------------------------------------------------------
+    // Watch history check: silently loads Your Activity -> Watch history in
+    // an INVISIBLE WebView, scrolls it and collects watched reel links.
+    // ---------------------------------------------------------------------
+
+    private WebView watchWebView;
+    private Handler watchHandler;
+    private boolean watchScanFinished;
+
+    private void destroyWatchWebView() {
+        if (watchHandler != null) {
+            watchHandler.removeCallbacksAndMessages(null);
+            watchHandler = null;
+        }
+        if (watchWebView != null) {
+            try {
+                if (watchWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) watchWebView.getParent()).removeView(watchWebView);
+                }
+                watchWebView.stopLoading();
+                watchWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            watchWebView = null;
+        }
+    }
+
+    private void openWatchHistoryScan() {
+        if (watchWebView != null) return;
+        final WebView webView = createSilentInstagramWebView();
+        if (webView == null) {
+            deliverWatchHistory("{\"status\":\"error\",\"message\":\"Watch history scanner unavailable.\"}");
+            return;
+        }
+        watchWebView = webView;
+        watchScanFinished = false;
+        webView.addJavascriptInterface(new WatchBridge(), "RWWatch");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                if (m != null && m.message() != null && m.message().contains("[WatchDOM]")) {
+                    Log.i(TAG, "WatchJS: " + m.message());
+                }
+                return super.onConsoleMessage(m);
+            }
+        });
+
+        final Handler handler = new Handler(Looper.getMainLooper());
+        watchHandler = handler;
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final AtomicBoolean loopStarted = new AtomicBoolean(false);
+        final int maxScrolls = 40;
+
+        final Runnable poll = new Runnable() {
+            @Override
+            public void run() {
+                if (settled.get() || watchWebView != webView) return;
+                webView.evaluateJavascript(
+                        "(function(){ if(!window.__rwWatch) return -1; return window.__rwWatch.collect(); })()",
+                        value -> {
+                            if (settled.get() || watchWebView != webView) return;
+                            int count = -1;
+                            try {
+                                count = Integer.parseInt(String.valueOf(value).replace("\"", ""));
+                            } catch (Exception ignored) {
+                                count = -1;
+                            }
+                            if (count < 0) return;
+                            webView.evaluateJavascript(
+                                    "(function(){ var w = window.__rwWatch; if(!w) return; if (w.loginRequired) { window.RWWatch.finish(JSON.stringify({status:'login_required'})); return; } if (w.items.length >= 300 || w.scrolls >= " + maxScrolls + " || (w.empty >= 6 && w.scrolls >= 6)) { window.RWWatch.finish(JSON.stringify({status: w.items.length > 0 ? 'ok' : 'empty', items: w.items, scrolls: w.scrolls})); } })()",
+                                    null
+                            );
+                        }
+                );
+                handler.postDelayed(this, 1000);
+            }
+        };
+
+        final Runnable timeout = () -> {
+            if (settled.get() || watchWebView != webView) return;
+            settled.set(true);
+            handler.removeCallbacksAndMessages(null);
+            webView.evaluateJavascript(
+                    "(function(){ var w = window.__rwWatch; if(!w) { window.RWWatch.finish(JSON.stringify({status:'error', message:'Watch history page did not finish loading.'})); return; } w.collect(); window.RWWatch.finish(JSON.stringify({status: w.items.length > 0 ? 'ok' : 'empty', items: w.items, scrolls: w.scrolls, message:'Watch history check timed out.'})); })()",
+                    null
+            );
+        };
+
+        webView.setWebViewClient(createSilentInstagramClient(new SilentPageCallbacks() {
+            @Override
+            public void onPageStarted(WebView view, String url) {
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                Log.i(TAG, "watch history finished url=" + url);
+                if (settled.get() || watchWebView != webView) return;
+                view.evaluateJavascript(WATCH_COLLECTOR_JS, null);
+                if (loopStarted.compareAndSet(false, true)) {
+                    handler.postDelayed(poll, 1200);
+                }
+            }
+
+            @Override
+            public void onMainFrameError() {
+                if (!settled.get() && watchWebView == webView) {
+                    settled.set(true);
+                    watchScanFinished = true;
+                    destroyWatchWebView();
+                    deliverWatchHistory("{\"status\":\"error\",\"message\":\"Could not open Instagram watch history. Check your connection.\"}");
+                }
+            }
+        }));
+
+        handler.postDelayed(timeout, 62000L);
+        webView.loadUrl("https://www.instagram.com/your_activity/watch_history/");
+    }
+
+    private class WatchBridge {
+        @JavascriptInterface
+        public void finish(String payload) {
+            runOnUiThread(() -> {
+                if (!watchScanFinished) {
+                    watchScanFinished = true;
+                    destroyWatchWebView();
+                    deliverWatchHistory(payload == null ? "{\"status\":\"error\"}" : payload);
+                }
+            });
+        }
+    }
+
+    private void deliverWatchHistory(String payload) {
+        if (mainWebView == null) return;
+        try {
+            String quoted = JSONObject.quote(payload);
+            mainWebView.post(() -> mainWebView.evaluateJavascript(
+                    "window.__onAndroidWatchHistoryResult && window.__onAndroidWatchHistoryResult(" + quoted + ")",
+                    null
+            ));
+        } catch (Exception e) {
+            Log.w(TAG, "watch history delivery failed: " + e);
+        }
+    }
+
+    private static final String WATCH_COLLECTOR_JS = """
+            (function(){
+              if (window.__rwWatch) return;
+              window.__rwWatch = { items: [], seen: {}, scrolls: 0, empty: 0, loginRequired: false };
+              function clean(s){
+                s = String(s || '');
+                var out = '';
+                var prevSpace = false;
+                for (var i = 0; i < s.length; i++) {
+                  var c = s.charCodeAt(i);
+                  var isSpace = c === 10 || c === 13 || c === 9 || c === 32;
+                  if (isSpace) { if (!prevSpace) { out += ' '; prevSpace = true; } }
+                  else { out += s.charAt(i); prevSpace = false; }
+                }
+                return out.trim();
+              }
+              function codeOf(href){
+                if (!href) return '';
+                var parts = String(href).split('?')[0].split('#')[0].split('/').filter(Boolean);
+                for (var i = 0; i < parts.length - 1; i++) {
+                  var p = parts[i].toLowerCase();
+                  if ((p === 'reel' || p === 'reels' || p === 'p' || p === 'tv') && parts[i + 1]) return parts[i + 1];
+                }
+                return '';
+              }
+              function authorOf(href){
+                if (!href) return '';
+                var parts = String(href).split('?')[0].split('#')[0].split('/').filter(Boolean);
+                for (var i = 1; i < parts.length - 1; i++) {
+                  var p = parts[i].toLowerCase();
+                  if (p === 'reel' || p === 'reels' || p === 'p' || p === 'tv') {
+                    var a = parts[i - 1];
+                    if (a && a.indexOf('instagram.com') < 0) return a;
+                  }
+                }
+                return '';
+              }
+              window.__rwWatch.collect = function(){
+                if (document.querySelector('input[type="password"]')) window.__rwWatch.loginRequired = true;
+                var links = document.querySelectorAll('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]');
+                var before = window.__rwWatch.items.length;
+                for (var i = 0; i < links.length; i++) {
+                  var a = links[i];
+                  var href = a.href || a.getAttribute('href') || '';
+                  var code = codeOf(href);
+                  if (!code || window.__rwWatch.seen[code]) continue;
+                  var container = a;
+                  for (var up = 0; up < 4 && container.parentElement; up++) {
+                    container = container.parentElement;
+                    if (container.querySelector('img') && clean(container.innerText).length > 1) break;
+                  }
+                  var text = clean(container.innerText || a.innerText || '');
+                  var img = container.querySelector('img[alt]');
+                  var alt = img ? clean(img.getAttribute('alt') || '') : '';
+                  var title = text.length > 0 && text.length <= 220 ? text : alt;
+                  window.__rwWatch.seen[code] = 1;
+                  window.__rwWatch.items.push({
+                    code: code,
+                    author: authorOf(href),
+                    url: href,
+                    caption: title.substring(0, 200)
+                  });
+                }
+                if (window.__rwWatch.items.length === before) window.__rwWatch.empty += 1;
+                else window.__rwWatch.empty = 0;
+                var scroller = null;
+                var divs = document.querySelectorAll('div');
+                for (var d = 0; d < divs.length; d++) {
+                  var st = window.getComputedStyle(divs[d]);
+                  if ((st.overflowY === 'auto' || st.overflowY === 'scroll') && divs[d].scrollHeight > divs[d].clientHeight + 30) {
+                    scroller = divs[d];
+                    break;
+                  }
+                }
+                if (scroller) scroller.scrollBy(0, Math.round(scroller.clientHeight * 0.9));
+                else window.scrollBy(0, Math.round(window.innerHeight * 0.9));
+                window.__rwWatch.scrolls += 1;
+                console.warn('[WatchDOM] path=' + window.location.pathname + ' items=' + window.__rwWatch.items.length + ' scrolls=' + window.__rwWatch.scrolls);
+                return window.__rwWatch.items.length;
               };
             })();
             """;
