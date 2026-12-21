@@ -82,3 +82,142 @@ html {
 .app-safe-bottom {
   padding-bottom: calc(0.375rem + env(safe-area-inset-bottom, 0px));
 }
+
+/* Play tab: premium profile banner, XP bars and reel slot effects. */
+@keyframes pb-float {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(14px, -14px, 0) scale(1.08); }
+}
+@keyframes pb-float-rev {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(-16px, 12px, 0) scale(1.1); }
+}
+@keyframes pb-sheen {
+  0%, 32% { left: -70%; }
+  70%, 100% { left: 130%; }
+}
+@keyframes pb-twinkle {
+  from { opacity: 0.16; background-position: 0 0; }
+  to { opacity: 0.4; background-position: 26px 18px; }
+}
+@keyframes pb-win-pop {
+  0% { transform: scale(0.92); }
+  60% { transform: scale(1.045); }
+  100% { transform: scale(1); }
+}
+@keyframes pb-slot-flicker {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+
+.pb-banner {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 1.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 22px 46px -24px rgba(2, 6, 23, 0.65);
+}
+.pb-banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(55% 85% at 12% 12%, var(--pb-glow-a, #22d3ee), transparent 68%),
+    radial-gradient(50% 85% at 88% 88%, var(--pb-glow-b, #a855f7), transparent 68%);
+  opacity: 0.3;
+  mix-blend-mode: screen;
+}
+.pb-sparkles {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background-size: 230px 230px;
+  background-repeat: repeat;
+  mix-blend-mode: screen;
+  animation: pb-twinkle 5.5s ease-in-out infinite alternate;
+}
+.pb-orb {
+  position: absolute;
+  z-index: 1;
+  border-radius: 9999px;
+  pointer-events: none;
+  filter: blur(6px);
+  opacity: 0.6;
+}
+.pb-orb-1 {
+  width: 220px;
+  height: 220px;
+  top: -90px;
+  left: -50px;
+  background: radial-gradient(circle, var(--pb-glow-a, #22d3ee), transparent 70%);
+  animation: pb-float 9s ease-in-out infinite;
+}
+.pb-orb-2 {
+  width: 260px;
+  height: 260px;
+  right: -70px;
+  bottom: -110px;
+  background: radial-gradient(circle, var(--pb-glow-b, #a855f7), transparent 70%);
+  animation: pb-float-rev 11s ease-in-out infinite;
+}
+.pb-sheen {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -70%;
+  z-index: 3;
+  width: 40%;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.2), transparent);
+  transform: skewX(-18deg);
+  animation: pb-sheen 7s ease-in-out infinite;
+}
+.pb-xp-track {
+  height: 0.65rem;
+  border-radius: 9999px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+.pb-xp-track-light {
+  height: 0.45rem;
+  background: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.25);
+}
+.pb-xp-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background-color: #7c3aed;
+  background-size: cover;
+  background-position: center;
+  box-shadow: 0 0 18px var(--pb-accent, #a78bfa);
+  transition: width 500ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pb-slot-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 1rem;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(4px);
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+.pb-slot-card.is-spinning {
+  animation: pb-slot-flicker 110ms linear infinite;
+}
+.pb-slot-card.is-win {
+  border-color: rgba(251, 191, 36, 0.85);
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35), 0 0 26px rgba(251, 191, 36, 0.25);
+  animation: pb-win-pop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pb-sparkles, .pb-orb-1, .pb-orb-2, .pb-sheen, .pb-slot-card.is-spinning, .pb-slot-card.is-win {
+    animation: none !important;
+  }
+}

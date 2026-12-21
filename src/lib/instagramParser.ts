@@ -324,7 +324,7 @@ export function parseInstagramExportFiles(
       const isMe = sender.toLowerCase() === viewerLower;
       const tsMs = Number(msg.timestamp_ms || 0);
       const dt = tsMs > 0 ? new Date(tsMs) : new Date(nowMs);
-      const timeStr = dt.toTimeString().slice(0, 5);
+      const timeStr = tsMs > 0 ? dt.toTimeString().slice(0, 5) : '--:--';
 
       if (tsMs > 0) {
         turns.push({ isMe, timestampMs: tsMs });

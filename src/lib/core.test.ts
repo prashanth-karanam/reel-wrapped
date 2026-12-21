@@ -27,6 +27,7 @@ import { parseInstagramExportFiles } from './instagramParser';
 import { extractInstagramJsonFromZip } from './zipParser';
 import { buildGeminiPrompt, generateLocalAiRoast } from './aiRoast';
 import { filterAndSortFriends } from './filter';
+import { buildAccountXp, levelInfoForXp } from './xp';
 import { DEMO_FRIENDS } from './demoData';
 import {
   encryptInstagramPassword,
@@ -44,7 +45,7 @@ import {
 } from './browserAuth';
 import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
 import { buildFriendsFromDirectInbox, friendNeedsDeepScan } from './directInboxParser';
-import { parseInstagramHtmlExport } from './htmlExportParser';
+import { parseHtmlExportDate, parseInstagramHtmlExport } from './htmlExportParser';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
   assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
@@ -833,6 +834,32 @@ test('watch history HTML, JSON and ZIP parsing count reels watched with dates', 
   assert.equal(fromZip?.source, 'export_zip');
 });
 
+test('watch history export rows with only author and time still count', () => {
+  const html = `<main>
+    <div class="pam _3-95"><table>
+      <tr><td class="_a6_q">Username</td><td class="_2piu">creator.one</td></tr>
+    </table><div class="_3-94 _a6-o">Dec 08, 2026 5:11 am</div></div>
+  </main>`;
+  const parsedHtml = parseWatchHistoryHtml(html);
+  assert.equal(parsedHtml.length, 1);
+  assert.equal(parsedHtml[0].author, 'creator.one');
+
+  const json = JSON.stringify([
+    {
+      string_map_data: {
+        Username: { value: 'creator.two' },
+        Time: { timestamp: 1795934444 },
+      },
+    },
+  ]);
+  const parsedJson = parseWatchHistoryJson(json);
+  assert.equal(parsedJson.length, 1);
+  assert.equal(parsedJson[0].author, 'creator.two');
+
+  const summary = summarizeWatchEntries([...parsedHtml, ...parsedJson], 'export_zip');
+  assert.equal(summary?.reelsWatched, 2);
+});
+
 test('ZIP export highlights include per-day buckets for range filtering', () => {
   const ts = Date.UTC(2026, 11, 8, 12, 0, 0);
   const parsed = parseInstagramExportFiles(
@@ -885,4 +912,35 @@ test('ZIP export highlights include per-day buckets for range filtering', () => 
   );
   assert.equal(sameDay.totalReels, 2);
   assert.equal(sameDay.fastestReelReply?.seconds, 90);
+});
+
+test('HTML timestamps with a comma after the year and hidden marks keep their real time', () => {
+  assert.equal(parseHtmlExportDate('Sep 8, 2016, 4:36 PM'), Date.UTC(2016, 8, 8, 16, 36));
+  assert.equal(parseHtmlExportDate('\u200eDec 08, 2026, 5:11 am'), Date.UTC(2026, 11, 8, 5, 11));
+  const html = `<h1>friend</h1><div class="pam _3-95"><h2>friend</h2><div class="_3-95 _a6-p"><div><div>hi</div></div></div><div class="foo _3-94 _a6-o">Sep 8, 2016, 4:36 PM</div></div>`;
+  const thread = parseInstagramHtmlExport(html, 'inbox/friend_1/message_1.html');
+  assert.ok(thread);
+  assert.equal(thread.messages[0].timestamp_ms, Date.UTC(2016, 8, 8, 16, 36));
+});
+
+test('XP levels and friendship XP use visible activity rules', () => {
+  assert.equal(levelInfoForXp(0).level, 1);
+  assert.equal(levelInfoForXp(500).level, 2);
+  assert.equal(levelInfoForXp(1500).level, 3);
+  assert.equal(levelInfoForXp(0).progress, 0);
+  assert.ok(levelInfoForXp(1000).progress > 0);
+  const account = buildAccountXp([
+    {
+      ...DEMO_FRIENDS[0],
+      totalReels: 100,
+      messagesScanned: 500,
+      streak: 0,
+      activeStreak: 0,
+      bestStreak: 10,
+      reactions: [{ emoji: '🔥', count: 25 }],
+    },
+  ]);
+  assert.equal(account.friends[0].xp, 1750);
+  assert.equal(account.xp, 1750);
+  assert.equal(account.level, 3);
 });

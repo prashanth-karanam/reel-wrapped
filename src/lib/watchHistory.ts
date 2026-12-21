@@ -36,6 +36,14 @@ function htmlToText(fragment: string): string {
     .trim();
 }
 
+/** Reads a label/value table row from an export HTML block. */
+function rowValue(block: string, label: string): string {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<td[^>]*>\\s*${escaped}\\s*<\\/td>\\s*<td[^>]*>([\\s\\S]*?)<\\/td>`, 'i');
+  const m = block.match(re);
+  return m ? htmlToText(m[1]) : '';
+}
+
 function toTimestampMs(value: unknown): number {
   if (value === null || value === undefined) return 0;
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -91,18 +99,35 @@ export function parseWatchHistoryHtml(html: string): RawWatchEntry[] {
       ? starts.map((start, i) => source.slice(start, i + 1 < starts.length ? starts[i + 1] : source.length))
       : [source];
   for (const block of blocks) {
-    const linkMatch = block.match(
-      /href="([^"]*instagram\.com\/(?:reel|reels|p|tv)\/[^"]+)"/i
-    );
-    if (!linkMatch) continue;
-    const link = decodeHtmlEntities(linkMatch[1]);
     const timeMatch = block.match(
       /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}, \d{4}(?:,? \d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?)?/i
     );
     const time = timeMatch ? timeMatch[0] : '';
+    const linkMatch = block.match(
+      /href="([^"]*instagram\.com\/(?:reel|reels|p|tv)\/[^"]+)"/i
+    );
+    if (linkMatch) {
+      const link = decodeHtmlEntities(linkMatch[1]);
+      const text = htmlToText(block).slice(0, 400);
+      const entry = entryFromLink(link, text, time, 0);
+      if (entry) entries.push(entry);
+      continue;
+    }
+    // Export videos_watched / watch_history pages can list only the account
+    // name and time (no reel link). Count those rows too.
+    if (starts.length === 0) continue;
+    const author = rowValue(block, 'Username') || rowValue(block, 'Owner') || rowValue(block, 'Name');
+    const caption = rowValue(block, 'Caption') || rowValue(block, 'Title');
     const text = htmlToText(block).slice(0, 400);
-    const entry = entryFromLink(link, text, time, 0);
-    if (entry) entries.push(entry);
+    if (!author && !caption && !time) continue;
+    entries.push({
+      code: '',
+      author: author.replace(/^@/, ''),
+      title: caption || (author ? '' : text),
+      link: '',
+      time: time ? time.slice(0, 60) : '',
+      timestampMs: toTimestampMs(time),
+    });
   }
   return entries;
 }
@@ -127,6 +152,7 @@ function collectFromObject(node: any, out: RawWatchEntry[], depth: number = 0): 
     const map = node.string_map_data as Record<string, any>;
     let link = '';
     let title = '';
+    let author = '';
     let ts = 0;
     let time = '';
     for (const [key, val] of Object.entries(map)) {
@@ -140,7 +166,10 @@ function collectFromObject(node: any, out: RawWatchEntry[], depth: number = 0): 
       if (/url|link|reel|video|watch/i.test(keyLower) && !link && typeof v.value === 'string' && /^https?:/i.test(v.value)) {
         link = v.value;
       }
-      if (/caption|title|name/i.test(keyLower) && typeof v.value === 'string') title = v.value;
+      if (/caption|title/i.test(keyLower) && typeof v.value === 'string') title = v.value;
+      if (/owner|username|author|account/i.test(keyLower) && typeof v.value === 'string') {
+        author = v.value.replace(/^@/, '');
+      }
       if (/time|timestamp|date/i.test(keyLower)) {
         if (v.timestamp) ts = toTimestampMs(v.timestamp);
         if (typeof v.value === 'string') time = v.value;
@@ -149,12 +178,22 @@ function collectFromObject(node: any, out: RawWatchEntry[], depth: number = 0): 
     if (link) {
       const entry = entryFromLink(link, title, time, ts);
       if (entry) out.push(entry);
+    } else if (title || author || ts || time) {
+      out.push({
+        code: '',
+        author,
+        title: title || (author ? '' : 'Videos watched'),
+        link: '',
+        time: time ? String(time).slice(0, 60) : ts ? new Date(ts).toISOString().slice(0, 10) : '',
+        timestampMs: ts,
+      });
     }
   }
 
   if (Array.isArray(node.label_values)) {
     let link = '';
     let title = '';
+    let author = '';
     let time = '';
     let ts = 0;
     for (const row of node.label_values) {
@@ -162,7 +201,8 @@ function collectFromObject(node: any, out: RawWatchEntry[], depth: number = 0): 
       const value = row?.value != null ? String(row.value) : '';
       const href = row?.href ? String(row.href) : '';
       if (/url|link/i.test(label) && (href || value)) link = href || value;
-      if (/caption|title|name/i.test(label) && value) title = value;
+      if (/caption|title/i.test(label) && value) title = value;
+      if (/owner|username|author|account/i.test(label) && value) author = value.replace(/^@/, '');
       if (/time|timestamp|date/i.test(label) && value) {
         time = value;
         ts = toTimestampMs(value);
@@ -171,6 +211,15 @@ function collectFromObject(node: any, out: RawWatchEntry[], depth: number = 0): 
     if (link) {
       const entry = entryFromLink(link, title, time, ts);
       if (entry) out.push(entry);
+    } else if (title || author || ts || time) {
+      out.push({
+        code: '',
+        author,
+        title: title || (author ? '' : 'Videos watched'),
+        link: '',
+        time: time ? String(time).slice(0, 60) : ts ? new Date(ts).toISOString().slice(0, 10) : '',
+        timestampMs: ts,
+      });
     }
   }
 
@@ -322,10 +371,10 @@ export type WatchHistoryScanResult =
   | { ok: false; message: string; loginRequired?: boolean };
 
 /**
- * Opens Instagram's Your Activity -> Watch history page inside the Android
- * app's background WebView. Instagram does not offer watch history on the
- * desktop web, so if the page is missing the result explains to import the
- * full export ZIP (which carries videos_watched).
+ * Uses the Android app's background WebView to call Instagram's private
+ * Bloks Seen Content screen (the native Watch history screen). The desktop
+ * web has no watch history route, so if Instagram blocks the screen the result
+ * explains to import the full export ZIP (which carries videos_watched).
  */
 export function androidScanWatchHistory(timeoutMs: number = 75_000): Promise<WatchHistoryScanResult> {
   const bridge = typeof window !== 'undefined'
@@ -383,7 +432,7 @@ export function androidScanWatchHistory(timeoutMs: number = 75_000): Promise<Wat
         finish({
           ok: false,
           message:
-            'Instagram did not show watch history here. Import a full export ZIP (with Videos watched) to count reels watched.',
+            'Instagram did not return watch history for this session. Import your export ZIP (Videos watched) to fill this number.',
         });
         return;
       }

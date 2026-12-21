@@ -256,7 +256,7 @@ export function LeaderboardView({
     value: watchAvailable ? <AnimatedNumber value={reelsWatched} /> : '—',
     sub: watchAvailable
       ? 'From watch history'
-      : 'Use Check watch history or import a full export ZIP',
+      : 'Import a full export ZIP (Videos watched)',
   });
   if (highlights.reelsLiked !== undefined) {
     tiles.push({
@@ -522,7 +522,7 @@ export function LeaderboardView({
                 <span>{isScanningWatch ? 'Checking watch history…' : 'Check watch history'}</span>
               </button>
               <span className="text-[10px] text-slate-400">
-                Uses Instagram&apos;s Watch history tab. Last 30 days there; full export ZIP goes back further.
+                InstaOne tries Instagram's private Watch history screen with your signed-in session. If Instagram blocks it, import your export ZIP (Videos watched).
               </span>
             </div>
           )}

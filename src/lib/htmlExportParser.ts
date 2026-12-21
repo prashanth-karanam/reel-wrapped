@@ -74,10 +74,20 @@ function htmlToText(fragment: string): string {
     .trim();
 }
 
-/** "Dec 08, 2026 5:11 am" -> UTC milliseconds. */
+/**
+ * Reads Instagram's HTML timestamp labels. It accepts both old and new shapes:
+ * "Dec 08, 2026 5:11 am" and "Sep 8, 2016, 4:36 PM". It also strips hidden
+ * direction marks and extra commas so timestamps never fall back to import time.
+ */
 export function parseHtmlExportDate(label: string): number {
-  const m = htmlToText(label).match(
-    /^([A-Za-z]{3})[A-Za-z]*\s+(\d{1,2}),\s*(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i
+  const cleaned = htmlToText(label)
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ' ')
+    .replace(/,/g, ' ')
+    .replace(/\bat\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const m = cleaned.match(
+    /([A-Za-z]{3})[A-Za-z]*\s+(\d{1,2})\s+(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i
   );
   if (!m) return 0;
   const month = MONTHS[m[1].toLowerCase()];
@@ -152,17 +162,17 @@ export function parseInstagramHtmlExport(html: string, fileName: string): HtmlEx
     const sender = senderMatch ? htmlToText(senderMatch[1]) : '';
     if (!sender) continue;
 
-    const timeMatch = block.match(/<div class="_3-94 _a6-o">([\s\S]*?)<\/div>/i);
+    const timeMatch = block.match(/<div[^>]*class="[^"]*_a6-o[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
     const timestampMs = timeMatch ? parseHtmlExportDate(timeMatch[1]) : 0;
 
     // Message body sits between the _a6-p wrapper and the timestamp div.
-    const bodyStart = block.search(/<div class="_3-95 _a6-p">/i);
-    const timeStart = block.search(/<div class="_3-94 _a6-o">/i);
+    const bodyStart = block.search(/<div[^>]*class="[^"]*_a6-p[^"]*"[^>]*>/i);
+    const timeStart = block.search(/<div[^>]*class="[^"]*_a6-o[^"]*"[^>]*>/i);
     let body =
       bodyStart >= 0
         ? block.slice(bodyStart, timeStart > bodyStart ? timeStart : block.length)
         : '';
-    body = body.replace(/^<div class="_3-95 _a6-p">/i, '');
+    body = body.replace(/^<div[^>]*class="[^"]*_a6-p[^"]*"[^>]*>/i, '');
 
     // Reaction summaries on a message: <ul class="_a6-q"><li><span>❤Name</span></li></ul>.
     // Read them, then strip them so they are not mixed into the message text.

@@ -4,6 +4,7 @@ import {
   BarChart3,
   Database,
   Eye,
+  Gamepad2,
   HelpCircle,
   Image as ImageIcon,
   LogIn,
@@ -50,6 +51,7 @@ import { WrappedStoryModal } from './components/WrappedStoryModal';
 import { AccountsModal } from './components/AccountsModal';
 import { OnboardingTutorial } from './components/OnboardingTutorial';
 import { FeedCheckView } from './components/FeedCheckView';
+import { PlayView } from './components/PlayView';
 import { Avatar } from './components/Avatar';
 import { Logo } from './components/Logo';
 import { DiscordLink } from './components/DiscordLink';
@@ -73,7 +75,7 @@ import {
   requestBackgroundUsage,
 } from './lib/androidBridge';
 
-type AppTab = 'leaderboard' | 'dossier' | 'ghost' | 'feed' | 'story';
+type AppTab = 'leaderboard' | 'play' | 'dossier' | 'ghost' | 'feed' | 'story';
 
 const ONBOARDING_STORAGE_KEY = 'rw_onboarding_done_v1';
 /** Conversations pulled per inbox slice during the initial / full sweep. */
@@ -1097,6 +1099,7 @@ export default function App() {
 
   const navItems: Array<{ id: AppTab; label: string; icon: typeof Trophy }> = [
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
+    { id: 'play', label: 'Play', icon: Gamepad2 },
     { id: 'dossier', label: 'Dossier', icon: BarChart3 },
     { id: 'ghost', label: 'Ghost Radar', icon: Eye },
     { id: 'feed', label: 'Feed Check', icon: Rss },
@@ -1305,6 +1308,14 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'play' && (
+                <PlayView
+                  friends={friends}
+                  username={activeVault.username}
+                  avatar={activeVault.viewerAvatar}
+                />
+              )}
+
               {activeTab === 'dossier' && (
                 <DossierView
                   friends={friends}
@@ -1358,7 +1369,7 @@ export default function App() {
         <nav
           aria-label="Mobile navigation"
           data-tour="tabs"
-          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 py-1.5 grid grid-cols-5 gap-0.5"
+          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 py-1.5 grid grid-cols-6 gap-0.5"
         >
           {navItems.map((item) => {
             const Icon = item.icon;

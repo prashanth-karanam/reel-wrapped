@@ -2089,7 +2089,7 @@ public class MainActivity extends Activity {
                             }
                             if (count < 0) return;
                             webView.evaluateJavascript(
-                                    "(function(){ var w = window.__rwWatch; if(!w) return; if (w.loginRequired) { window.RWWatch.finish(JSON.stringify({status:'login_required'})); return; } if (w.items.length >= 300 || w.scrolls >= " + maxScrolls + " || (w.empty >= 6 && w.scrolls >= 6)) { window.RWWatch.finish(JSON.stringify({status: w.items.length > 0 ? 'ok' : 'empty', items: w.items, scrolls: w.scrolls})); } })()",
+                                    "(function(){ var w = window.__rwWatch; if(!w) return; if (w.loginRequired) { window.RWWatch.finish(JSON.stringify({status:'login_required'})); return; } if (w.bloksDone) { window.RWWatch.finish(JSON.stringify({status: w.items.length > 0 ? 'ok' : 'empty', items: w.items, bloksStatus: w.bloksStatus || ''})); } })()",
                                     null
                             );
                         }
@@ -2103,7 +2103,7 @@ public class MainActivity extends Activity {
             settled.set(true);
             handler.removeCallbacksAndMessages(null);
             webView.evaluateJavascript(
-                    "(function(){ var w = window.__rwWatch; if(!w) { window.RWWatch.finish(JSON.stringify({status:'error', message:'Watch history page did not finish loading.'})); return; } w.collect(); window.RWWatch.finish(JSON.stringify({status: w.items.length > 0 ? 'ok' : 'empty', items: w.items, scrolls: w.scrolls, message:'Watch history check timed out.'})); })()",
+                    "(function(){ var w = window.__rwWatch; if(!w) { window.RWWatch.finish(JSON.stringify({status:'error', message:'Watch history page did not finish loading.'})); return; } w.collect(); window.RWWatch.finish(JSON.stringify({status: w.items.length > 0 ? 'ok' : 'empty', items: w.items, bloksStatus: w.bloksStatus || '', message:'Watch history check timed out.'})); })()",
                     null
             );
         };
@@ -2117,7 +2117,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 Log.i(TAG, "watch history finished url=" + url);
                 if (settled.get() || watchWebView != webView) return;
-                view.evaluateJavascript(WATCH_COLLECTOR_JS, null);
+                view.evaluateJavascript(WATCH_COLLECTOR_JS + "\n" + WATCH_BLOKS_JS, null);
                 if (loopStarted.compareAndSet(false, true)) {
                     handler.postDelayed(poll, 1200);
                 }
@@ -2134,8 +2134,8 @@ public class MainActivity extends Activity {
             }
         }));
 
-        handler.postDelayed(timeout, 62000L);
-        webView.loadUrl("https://www.instagram.com/your_activity/watch_history/");
+        handler.postDelayed(timeout, 45000L);
+        webView.loadUrl("https://www.instagram.com/your_activity/interactions/likes/");
     }
 
     private class WatchBridge {
@@ -2167,7 +2167,7 @@ public class MainActivity extends Activity {
     private static final String WATCH_COLLECTOR_JS = """
             (function(){
               if (window.__rwWatch) return;
-              window.__rwWatch = { items: [], seen: {}, scrolls: 0, empty: 0, loginRequired: false };
+              window.__rwWatch = { items: [], seen: {}, scrolls: 0, empty: 0, loginRequired: false, bloksOnly: true, bloksDone: false, bloksStatus: '' };
               function clean(s){
                 s = String(s || '');
                 var out = '';
@@ -2201,8 +2201,54 @@ public class MainActivity extends Activity {
                 }
                 return '';
               }
+              function toMs(v){
+                var n = Number(v || 0);
+                if (!isFinite(n) || n <= 0) return 0;
+                if (n > 100000000000000) n = Math.floor(n / 1000);
+                if (n > 100000000000) return Math.floor(n);
+                if (n > 1000000000) return Math.floor(n * 1000);
+                return 0;
+              }
+              window.__rwWatch.addItem = function(it){
+                if (!it) return;
+                var code = String(it.code || '').trim();
+                var link = String(it.link || '').trim();
+                if (!code && link) {
+                  var parts = link.split('?')[0].split('#')[0].split('/');
+                  for (var i = 0; i < parts.length - 1; i++) {
+                    var p = parts[i].toLowerCase();
+                    if ((p === 'reel' || p === 'reels' || p === 'p' || p === 'tv') && parts[i + 1]) { code = parts[i + 1]; break; }
+                  }
+                }
+                if (!code) return;
+                if (window.__rwWatch.seen[code]) return;
+                window.__rwWatch.seen[code] = 1;
+                if (!link) link = 'https://www.instagram.com/reel/' + code + '/';
+                var author = String(it.author || '').replace(/^@/, '');
+                if (!author) {
+                  var lp = link.split('?')[0].split('/').filter(Boolean);
+                  for (var j = 1; j < lp.length - 1; j++) {
+                    var q = lp[j].toLowerCase();
+                    if (q === 'reel' || q === 'reels' || q === 'p' || q === 'tv') {
+                      if (lp[j - 1] && lp[j - 1].indexOf('instagram.com') < 0) author = lp[j - 1];
+                      break;
+                    }
+                  }
+                }
+                window.__rwWatch.items.push({
+                  code: code,
+                  author: author,
+                  link: link,
+                  caption: clean(it.caption || it.title || '').substring(0, 200),
+                  timestampMs: toMs(it.timestampMs || 0)
+                });
+              };
               window.__rwWatch.collect = function(){
-                if (document.querySelector('input[type="password"]')) window.__rwWatch.loginRequired = true;
+                if (document.querySelector('input[type="password"]') || window.location.pathname.indexOf('/accounts/login') === 0) window.__rwWatch.loginRequired = true;
+                if (window.__rwWatch.bloksOnly) {
+                  console.warn('[WatchDOM] path=' + window.location.pathname + ' items=' + window.__rwWatch.items.length + ' bloksDone=' + window.__rwWatch.bloksDone + ' bstatus=' + window.__rwWatch.bloksStatus);
+                  return window.__rwWatch.items.length;
+                }
                 var links = document.querySelectorAll('a[href*="/reel/"], a[href*="/reels/"], a[href*="/p/"]');
                 var before = window.__rwWatch.items.length;
                 for (var i = 0; i < links.length; i++) {
@@ -2244,6 +2290,206 @@ public class MainActivity extends Activity {
                 console.warn('[WatchDOM] path=' + window.location.pathname + ' items=' + window.__rwWatch.items.length + ' scrolls=' + window.__rwWatch.scrolls);
                 return window.__rwWatch.items.length;
               };
+            })();
+            """;
+
+    /**
+     * Calls Instagram's Bloks Seen Content screen (the native Watch history
+     * screen) from the signed-in web page. The web has no watch history route,
+     * so this reuses the valid Your activity likes page for tokens and cookies.
+     */
+    private static final String WATCH_BLOKS_JS = """
+            (function(){
+              if (window.__rwWatchBloksStarted) return;
+              window.__rwWatchBloksStarted = true;
+              var W = window.__rwWatch;
+              if (!W) return;
+              var seq = 12;
+              function ck(n){
+                var parts = String(document.cookie || '').split(';');
+                for (var i = 0; i < parts.length; i++) {
+                  var p = parts[i].trim();
+                  if (p.indexOf(n + '=') === 0) return decodeURIComponent(p.substring(n.length + 1));
+                }
+                return '';
+              }
+              function find(re, text){
+                var m = String(text || '').match(re);
+                return m && m[1] ? m[1] : '';
+              }
+              var src = '';
+              var scripts = document.querySelectorAll('script');
+              for (var i = 0; i < scripts.length; i++) src += scripts[i].textContent || '';
+              var sd = window.SiteData || {};
+              var fbDtsg = sd.fb_dtsg || find(/"DTSGInitialData"[^}]{0,400}"token":"([^"]+)"/, src) || find(/"token":"([^"]{10,})","async_get_token"/, src);
+              var lsd = sd.lsd || find(/"LSD"[^}]{0,400}"token":"([^"]+)"/, src) || find(/"lsd":"([^"]+)"/, src) || find(/name="lsd" value="([^"]+)"/, src);
+              var rev = String(sd.client_revision || find(/"client_revision":([0-9]+)/, src) || find(/"server_revision":([0-9]+)/, src) || find(/"__rev":([0-9]+)/, src) || '');
+              var spinT = String(sd.spin_t || find(/"__spin_t":([0-9]+)/, src) || '');
+              var hs = sd.hs || find(/"haste_session":"([^"]+)"/, src) || find(/"__hs":"([^"]+)"/, src) || '';
+              var hsi = String(sd.hsi || find(/"hsi":"([0-9]+)"/, src) || find(/"__hsi":"([0-9]+)"/, src) || '');
+              var dyn = sd.dyn || find(/"__dyn":"([^"]+)"/, src) || '';
+              var csr = sd.csr || find(/"__csr":"([^"]+)"/, src) || '';
+              var sToken = sd.s || find(/"__s":"([^"]{5,})"/, src) || '';
+              var actorId = String(sd.actor_id || find(/"actorID":"([0-9]+)"/, src) || ck('ds_user_id') || '');
+              var csrftoken = ck('csrftoken');
+              var bkv = sd.bkv || find(/"__bkv":"([a-f0-9]+)"/, src) || find(/__bkv=([a-f0-9]+)/, src);
+              if (!bkv && window.performance && window.performance.getEntriesByType) {
+                var entries = window.performance.getEntriesByType('resource');
+                for (var e = 0; e < entries.length; e++) {
+                  var bm = String(entries[e].name || '').match(/__bkv=([a-f0-9]+)/);
+                  if (bm && bm[1]) { bkv = bm[1]; break; }
+                }
+              }
+              function jazoestOf(s){
+                var sum = 0;
+                for (var j = 0; j < s.length; j++) sum += s.charCodeAt(j);
+                return '2' + sum;
+              }
+              var jazoest = fbDtsg ? jazoestOf(fbDtsg) : '';
+              function idToCode(idStr){
+                try {
+                  var n = BigInt(String(idStr));
+                  var B = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+                  var out = '';
+                  while (n > 0n) { var r = Number(n % 64n); n = n / 64n; out = B.charAt(r) + out; }
+                  return out;
+                } catch (e) { return ''; }
+              }
+              function codesFromText(txt){
+                var s = String(txt || '');
+                var markers = ['instagram.com/reel/', 'instagram.com/reels/', 'instagram.com/p/', 'instagram.com/tv/'];
+                for (var m = 0; m < markers.length; m++) {
+                  var marker = markers[m], from = 0;
+                  while (true) {
+                    var idx = s.indexOf(marker, from);
+                    if (idx < 0) break;
+                    var rest = s.substring(idx + marker.length);
+                    var code = '';
+                    for (var c = 0; c < rest.length && c < 24; c++) {
+                      var ch = rest.charAt(c);
+                      if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_' || ch === '-') code += ch;
+                      else break;
+                    }
+                    if (code.length >= 5) W.addItem({ code: code });
+                    from = idx + marker.length;
+                  }
+                }
+              }
+              function walk(node, depth){
+                if (!node || depth > 10) return;
+                if (Array.isArray(node)) {
+                  for (var a = 0; a < node.length; a++) walk(node[a], depth + 1);
+                  return;
+                }
+                if (typeof node === 'string') {
+                  var s = node;
+                  if (s.length > 2 && s.indexOf('code') >= 0 && (s.charAt(0) === '{' || s.charAt(0) === '[')) {
+                    try { walk(JSON.parse(s), depth + 1); } catch (e) {}
+                  }
+                  if (s.indexOf('instagram.com/reel') >= 0 || s.indexOf('instagram.com/p/') >= 0 || s.indexOf('instagram.com/tv/') >= 0) codesFromText(s);
+                  return;
+                }
+                if (typeof node !== 'object') return;
+                var code = '';
+                if (typeof node.code === 'string') code = node.code;
+                else if (typeof node.shortcode === 'string') code = node.shortcode;
+                else if (typeof node.media_code === 'string') code = node.media_code;
+                var link = '';
+                if (typeof node.link === 'string') link = node.link;
+                else if (typeof node.url === 'string') link = node.url;
+                var mediaId = node.media_id || node.pk || node.id || '';
+                if (!code && mediaId && (node.media_type || node.video_versions || node.image_versions || node.product_type || node.play_count || node.view_count)) {
+                  code = idToCode(mediaId);
+                }
+                if (code) {
+                  var author = '';
+                  var u = node.user || node.owner || node.author || node.user_info || null;
+                  if (u && typeof u === 'object') author = u.username || u.handle || '';
+                  if (!author && typeof node.username === 'string') author = node.username;
+                  if (!author && typeof node.owner_username === 'string') author = node.owner_username;
+                  var cap = '';
+                  if (typeof node.caption === 'string') cap = node.caption;
+                  else if (node.caption && typeof node.caption.text === 'string') cap = node.caption.text;
+                  else if (typeof node.title === 'string') cap = node.title;
+                  var ts = node.taken_at || node.timestamp || node.taken_at_timestamp || node.updated_at || 0;
+                  W.addItem({ code: code, author: author, caption: cap, link: link, timestampMs: ts });
+                }
+                for (var k in node) {
+                  if (Object.prototype.hasOwnProperty.call(node, k)) walk(node[k], depth + 1);
+                }
+              }
+              function addFromText(txt){
+                var s = String(txt || '');
+                if (s.indexOf('for (;;);') === 0) s = s.substring(9);
+                var parsed = false;
+                try { walk(JSON.parse(s), 0); parsed = true; } catch (e) {}
+                if (!parsed) {
+                  var patterns = [/"code":"([A-Za-z0-9_-]{5,24})"/g, /"shortcode":"([A-Za-z0-9_-]{5,24})"/g, /"media_code":"([A-Za-z0-9_-]{5,24})"/g];
+                  for (var p = 0; p < patterns.length; p++) {
+                    var m;
+                    while ((m = patterns[p].exec(s)) !== null) {
+                      if (m[1]) W.addItem({ code: m[1] });
+                    }
+                  }
+                }
+                codesFromText(s);
+              }
+              var APP = 'com.bloks.www.instagram.your_activity.BloksYourActivitySeenContentScreenQuery';
+              function post(type, params){
+                var body = new URLSearchParams();
+                body.set('__d', 'www'); body.set('__user', '0'); body.set('__a', '1');
+                body.set('__req', String(seq++)); body.set('__hs', hs); body.set('dpr', '1');
+                body.set('__ccg', 'GOOD'); body.set('__rev', rev); body.set('__s', sToken);
+                body.set('__hsi', hsi); body.set('__dyn', dyn); body.set('__csr', csr);
+                body.set('__comet_req', '7'); body.set('fb_dtsg', fbDtsg); body.set('jazoest', jazoest);
+                body.set('lsd', lsd); body.set('__spin_r', rev); body.set('__spin_b', 'trunk');
+                body.set('__spin_t', spinT); body.set('__crn', 'comet.igweb.PolarisYourActivityInteractionsRoute');
+                body.set('params', JSON.stringify(params));
+                var url = '/async/wbloks/fetch/?appid=' + encodeURIComponent(APP) + '&type=' + encodeURIComponent(type) + '&__bkv=' + encodeURIComponent(bkv || '');
+                return fetch(url, {
+                  method: 'POST', credentials: 'include',
+                  headers: {
+                    'content-type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                    'x-csrftoken': csrftoken,
+                    'origin': 'https://www.instagram.com',
+                    'referer': 'https://www.instagram.com/your_activity/interactions/likes/'
+                  },
+                  body: body.toString()
+                }).then(function(res){
+                  return res.text().then(function(t){ return { status: res.status, ok: res.ok, text: t }; });
+                });
+              }
+              var attempts = [
+                ['action', {}],
+                ['screen', {}],
+                ['action', { entrypoint: 'your_activity' }],
+                ['action', { entry_point: 'your_activity' }],
+                ['screen', { entrypoint: 'your_activity' }]
+              ];
+              (async function(){
+                if (!fbDtsg || !lsd) {
+                  W.bloksStatus = 'no_tokens';
+                  W.bloksDone = true;
+                  console.warn('[WatchDOM] bloks no tokens dtsg=' + Boolean(fbDtsg) + ' lsd=' + Boolean(lsd));
+                  return;
+                }
+                for (var a = 0; a < attempts.length; a++) {
+                  var type = attempts[a][0], params = attempts[a][1];
+                  try {
+                    var r = await post(type, params);
+                    var txt = r.text || '';
+                    var err = txt.indexOf('errorSummary') >= 0 || txt.indexOf('login_required') >= 0;
+                    addFromText(txt);
+                    W.bloksStatus = 'http_' + r.status + '_chars_' + txt.length + '_err_' + (err ? '1' : '0');
+                    console.warn('[WatchDOM] bloks ' + type + ' status=' + r.status + ' len=' + txt.length + ' items=' + W.items.length + ' err=' + (err ? '1' : '0') + ' bkv=' + Boolean(bkv));
+                    if (W.items.length > 0) break;
+                  } catch (e) {
+                    W.bloksStatus = 'error_' + (e && e.message ? e.message : 'x');
+                    console.warn('[WatchDOM] bloks ' + type + ' failed ' + W.bloksStatus);
+                  }
+                }
+                W.bloksDone = true;
+              })();
             })();
             """;
 
