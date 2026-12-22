@@ -1,13 +1,13 @@
 {
-  "versionCode": 15,
-  "versionName": "2.8.5",
-  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.5/instaone-v2.8.5.apk",
+  "versionCode": 17,
+  "versionName": "2.8.6",
+  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.6/instaone-v2.8.6.apk",
   "latestApkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk",
-  "message": "InstaOne v2.8.5: Load followers and following right after login without 429 collisions",
+  "message": "InstaOne v2.8.6: Scrape follow lists from real Instagram page and harden native auto-updates",
   "notes": [
+    "Scrape follow lists from real Instagram page and harden native auto-updates",
+    "chore: publish update.json for v2.8.5 [skip ci]",
     "Load followers and following right after login without 429 collisions",
-    "chore: publish update.json for v2.8.4 [skip ci]",
-    "Run Follow Check inside authenticated WebView, parse ZIP follow lists, and fix CI keystore check",
-    "Fix CI APK signing match and add in-app update download and auto-install"
+    "chore: publish update.json for v2.8.4 [skip ci]"
   ]
 }
