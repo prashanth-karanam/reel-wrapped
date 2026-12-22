@@ -47,7 +47,7 @@ import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
 import { buildFriendsFromDirectInbox, friendNeedsDeepScan } from './directInboxParser';
 import { parseHtmlExportDate, parseInstagramHtmlExport } from './htmlExportParser';
 import { mergeLegacyItems } from './vaultDb';
-import { buildFollowCheck } from './followCheck';
+import { buildFollowCheck, mergeFollowUsers } from './followCheck';
 import { parseUpdateManifest } from './update';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
@@ -1021,6 +1021,15 @@ test('buildFollowCheck identifies not-following-back, not-followed-back, and mut
   assert.deepEqual(res!.notFollowingBack.map((u) => u.username), ['@bob']);
   assert.deepEqual(res!.notFollowedBack.map((u) => u.username), ['@carol']);
   assert.deepEqual(res!.mutuals.map((u) => u.username), ['@alice']);
+});
+
+test('mergeFollowUsers unions lists by username with newer data winning', () => {
+  const merged = mergeFollowUsers(
+    [{ username: '@alice', fullName: 'Old', pk: '1' }, { username: 'bob', fullName: 'Bob' }],
+    [{ username: 'Alice', fullName: 'New' }, { username: '@carol', fullName: 'Carol' }]
+  );
+  assert.deepEqual(merged.map((u) => u.username), ['@alice', '@bob', '@carol']);
+  assert.equal(merged.find((u) => u.username === '@alice')?.fullName, 'New');
 });
 
 test('parseUpdateManifest returns direct APK update when remote versionCode is newer', () => {

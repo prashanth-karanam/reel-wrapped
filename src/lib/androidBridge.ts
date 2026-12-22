@@ -1098,10 +1098,38 @@ export async function androidFetchDirectJsonAsync(
  * Fetches the signed-in user's followers and following lists from Instagram.
  * Best-effort and paginated; returns empty arrays on failure.
  */
+interface FollowListsPartial {
+  followers: FollowUser[];
+  following: FollowUser[];
+  complete: boolean;
+}
+
+let followProgressSink: ((partial: FollowListsPartial) => void) | null = null;
+
+function ensureFollowProgressReceiver(): void {
+  if (typeof window === 'undefined') return;
+  const w = window as any;
+  if (w.__onFollowProgress) return;
+  w.__onFollowProgress = (payloadJson: string) => {
+    if (!followProgressSink) return;
+    try {
+      const parsed = JSON.parse(payloadJson || '{}');
+      followProgressSink({
+        followers: Array.isArray(parsed?.followers) ? parsed.followers : [],
+        following: Array.isArray(parsed?.following) ? parsed.following : [],
+        complete: Boolean(parsed?.complete),
+      });
+    } catch {
+      // ignore malformed partial payloads
+    }
+  };
+}
+
 export async function androidFetchFollowLists(
   rawCookie: string,
-  viewerPk: string
-): Promise<{ followers: FollowUser[]; following: FollowUser[]; error?: string }> {
+  viewerPk: string,
+  onPartial?: (partial: FollowListsPartial) => void
+): Promise<{ followers: FollowUser[]; following: FollowUser[]; complete?: boolean; error?: string }> {
   const parsedAuth = parseSessionCookieBasics(rawCookie);
   let pk = String(viewerPk || parsedAuth.dsUserId || '').trim();
   if (!pk && parsedAuth.sessionid) {
@@ -1112,7 +1140,12 @@ export async function androidFetchFollowLists(
       pk = '';
     }
   }
-  const out = { followers: [] as FollowUser[], following: [] as FollowUser[], error: undefined as string | undefined };
+  const out = {
+    followers: [] as FollowUser[],
+    following: [] as FollowUser[],
+    complete: false,
+    error: undefined as string | undefined,
+  };
   if (!parsedAuth.sessionid) {
     out.error = 'No session cookie. Sign in with Instagram first.';
     return out;
@@ -1122,40 +1155,67 @@ export async function androidFetchFollowLists(
     return out;
   }
 
-  // Prefer the authenticated WebView scanner so requests carry real Chromium
-  // TLS, HttpOnly cookies, csrftoken, and X-IG-WWW-Claim, with REST + GraphQL fallback.
+  ensureFollowProgressReceiver();
+  const previousSink = followProgressSink;
+  followProgressSink = onPartial || null;
+  const finishOut = () => {
+    followProgressSink = previousSink;
+    return out;
+  };
+
+  // The authenticated WebView scanner is the only path on Android: it carries
+  // real browser cookies and TLS, and streams partial pages as they arrive.
   const bridge = window.AndroidReelWrapped;
   if (bridge?.startFollowListsScan) {
+    let raw = '';
     try {
-      const raw = await invokeBridgeAsync(
+      raw = await invokeBridgeAsync(
         (reqId) => bridge.startFollowListsScan!(reqId, pk),
-        60_000
+        190_000
       );
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.status === 'ok') {
-          const followers: FollowUser[] = Array.isArray(parsed.followers) ? parsed.followers : [];
-          const following: FollowUser[] = Array.isArray(parsed.following) ? parsed.following : [];
-          if (followers.length > 0 || following.length > 0) {
-            return {
-              followers,
-              following,
-              error: parsed.error ? String(parsed.error) : undefined,
-            };
-          }
-        } else if (parsed?.status === 'login_required') {
-          return {
-            followers: [],
-            following: [],
-            error: String(parsed.message || 'Instagram session expired. Sign in again.'),
-          };
-        } else if (parsed?.message) {
-          out.error = String(parsed.message);
-        }
-      }
     } catch {
-      // fall through to direct API fallback
+      raw = '';
     }
+    if (!raw) {
+      out.error = 'Follow check timed out. Check your connection and tap Refresh.';
+      return finishOut();
+    }
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) {
+      out.error = 'Follow check returned an unreadable response. Tap Refresh to retry.';
+      return finishOut();
+    }
+    const followers: FollowUser[] = Array.isArray(parsed.followers) ? parsed.followers : [];
+    const following: FollowUser[] = Array.isArray(parsed.following) ? parsed.following : [];
+    const message = String(parsed.error || parsed.message || '').trim();
+    out.followers = followers;
+    out.following = following;
+    out.complete = Boolean(parsed.complete);
+    if (parsed.status === 'login_required') {
+      out.error = message || 'Instagram session expired. Sign in again.';
+      return finishOut();
+    }
+    if (parsed.status === 'rate_limited') {
+      out.error =
+        message ||
+        'Instagram rate-limited this check (HTTP 429). Wait 2 minutes and retry, or import an export ZIP.';
+      return finishOut();
+    }
+    if (parsed.status === 'ok') {
+      if (followers.length === 0 && following.length === 0) {
+        out.error = message || 'Instagram returned empty lists. You may need to sign in again.';
+      } else if (message) {
+        out.error = message;
+      }
+      return finishOut();
+    }
+    out.error = message || 'Could not load followers and following. Tap Refresh to retry.';
+    return finishOut();
   }
 
   const fetchList = async (kind: 'followers' | 'following'): Promise<{ users: FollowUser[]; status: number; message: string }> => {
@@ -1164,10 +1224,10 @@ export async function androidFetchFollowLists(
     let maxId: string | null = null;
     let lastStatus = 0;
     let lastMessage = '';
-    for (let page = 0; page < 50; page++) {
+    for (let page = 0; page < 40; page++) {
       const qs = maxId
-        ? `?count=100&max_id=${encodeURIComponent(maxId)}&search_surface=follow_list_page`
-        : '?count=100&search_surface=follow_list_page';
+        ? `?count=50&max_id=${encodeURIComponent(maxId)}&search_surface=follow_list_page`
+        : '?count=50&search_surface=follow_list_page';
       const res = await androidFetchDirectJsonAsync(
         `api/v1/friendships/${encodeURIComponent(pk)}/${kind}/${qs}`,
         parsedAuth.cookieHeader
@@ -1175,6 +1235,13 @@ export async function androidFetchFollowLists(
       lastStatus = Number(res?.status || 0);
       const users: any[] = Array.isArray(res?.json?.users) ? res.json.users : [];
       lastMessage = String(res?.json?.message || '');
+      if (lastStatus === 429) {
+        return {
+          users: collected,
+          status: 429,
+          message: lastMessage || 'Instagram rate-limited this check (HTTP 429). Wait 2 minutes and retry, or import an export ZIP.',
+        };
+      }
       for (const u of users) {
         const username = String(u?.username || '').replace(/^@/, '');
         if (!username || seen.has(username.toLowerCase())) continue;
@@ -1190,7 +1257,7 @@ export async function androidFetchFollowLists(
       const hasMore = Boolean(next) && next !== maxId && res?.json?.has_more !== false;
       if (users.length === 0 || !hasMore) break;
       maxId = next;
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 1100));
     }
     return { users: collected, status: lastStatus, message: lastMessage };
   };
@@ -1198,6 +1265,10 @@ export async function androidFetchFollowLists(
   try {
     const r = await fetchList('followers');
     out.followers = r.users;
+    if (r.status === 429) {
+      out.error = r.message;
+      return finishOut();
+    }
     if (out.followers.length === 0 && (r.status >= 400 || r.status === 0 || r.message)) {
       out.error = r.message || `Followers request failed (HTTP ${r.status || 'network'}).`;
     }
@@ -1205,6 +1276,7 @@ export async function androidFetchFollowLists(
     out.followers = [];
     out.error = e?.message || 'Could not load followers.';
   }
+  await new Promise((r) => setTimeout(r, 1200));
   try {
     const r = await fetchList('following');
     out.following = r.users;
@@ -1218,5 +1290,6 @@ export async function androidFetchFollowLists(
   if (out.followers.length === 0 && out.following.length === 0 && !out.error) {
     out.error = 'Instagram returned empty lists. You may need to sign in again.';
   }
-  return out;
+  if (!out.error) out.complete = true;
+  return finishOut();
 }

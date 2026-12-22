@@ -10,6 +10,23 @@ function handleOf(u: FollowUser): string {
   return String(u.username || '').replace(/^@/, '').toLowerCase();
 }
 
+/** Merges follower/following lists by username, with newer entries winning. */
+export function mergeFollowUsers(
+  existing: FollowUser[] | null | undefined,
+  incoming: FollowUser[] | null | undefined
+): FollowUser[] {
+  const map = new Map<string, FollowUser>();
+  for (const u of existing || []) {
+    const h = handleOf(u);
+    if (h) map.set(h, { ...u, username: `@${h}` });
+  }
+  for (const u of incoming || []) {
+    const h = handleOf(u);
+    if (h) map.set(h, { ...u, username: `@${h}` });
+  }
+  return Array.from(map.values()).sort((a, b) => a.username.localeCompare(b.username));
+}
+
 export function buildFollowCheck(
   followers: FollowUser[] | null | undefined,
   following: FollowUser[] | null | undefined

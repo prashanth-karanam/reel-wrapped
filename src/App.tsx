@@ -18,11 +18,13 @@ import type {
   AccountVault,
   AiDossierAnalysis,
   FilterType,
+  FollowUser,
   FriendDossier,
   HighlightRangeSelection,
   SortField,
 } from './types/reel';
 import { filterAndSortFriends } from './lib/filter';
+import { mergeFollowUsers } from './lib/followCheck';
 import { parseInstagramExportFiles } from './lib/instagramParser';
 import { extractFollowListsFromUnzipped, extractInstagramJsonFromUnzipped, unzipArchive } from './lib/zipParser';
 import { aggregateGlobalStats, computeNightScore, computeRatio } from './lib/telemetry';
@@ -669,6 +671,68 @@ export default function App() {
     }
   };
 
+  /**
+   * Fetches followers/following from the signed-in session. Saves the first
+   * pages as soon as they arrive so Follow Check has data right after login,
+   * then keeps paging politely and replaces the lists when complete.
+   */
+  const syncFollowLists = async (
+    accountKey: string,
+    cookie: string,
+    opts: { onFirstData?: () => void } = {}
+  ): Promise<{ followers: FollowUser[]; following: FollowUser[]; complete?: boolean; error?: string }> => {
+    let persistChain: Promise<void> = Promise.resolve();
+    let firstDataSent = false;
+    const apply = (followers: FollowUser[], following: FollowUser[], replace: boolean) => {
+      persistChain = persistChain
+        .then(async () => {
+          if (followers.length === 0 && following.length === 0) return;
+          const latest = (await loadAccountVault(accountKey)) || null;
+          if (!latest) return;
+          const nextFollowers = replace
+            ? followers
+            : mergeFollowUsers(latest.followers || [], followers);
+          const nextFollowing = replace
+            ? following
+            : mergeFollowUsers(latest.following || [], following);
+          if (
+            !replace &&
+            nextFollowers.length === (latest.followers || []).length &&
+            nextFollowing.length === (latest.following || []).length
+          ) {
+            return;
+          }
+          const updated: AccountVault = {
+            ...latest,
+            updatedAt: Date.now(),
+            followers: nextFollowers,
+            following: nextFollowing,
+          };
+          await saveAccountVault(updated);
+          setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
+        })
+        .catch(() => {});
+    };
+
+    const res = await androidFetchFollowLists(cookie, '', (partial) => {
+      if (partial.followers.length === 0 && partial.following.length === 0) return;
+      apply(partial.followers, partial.following, false);
+      if (!firstDataSent && partial.followers.length > 0 && partial.following.length > 0) {
+        firstDataSent = true;
+        opts.onFirstData?.();
+      }
+    });
+    await persistChain;
+
+    const gotAny = res.followers.length > 0 || res.following.length > 0;
+    if (gotAny) {
+      const replace = Boolean(res.complete) && res.followers.length > 0 && res.following.length > 0;
+      apply(res.followers, res.following, replace);
+      await persistChain;
+    }
+    return res;
+  };
+
   const handleInstagramLoginSuccess = async (payload: InstagramAuthSuccessPayload) => {
     setErrorMessage(null);
     const username = String(payload.username || 'instagram_user').replace(/^@/, '');
@@ -696,34 +760,39 @@ export default function App() {
       `Signed in as @${username} (${payload.friends.length} ${payload.friends.length === 1 ? 'thread' : 'threads'} found)`
     );
     if (isAndroidApp() && payload.sessionCookie) {
+      const cookie = payload.sessionCookie;
       autoScanRef.current = accountKey;
       followAutoTriedRef.current = accountKey;
       setFollowError(null);
-      void scanReelsDeep(accountKey, payload.sessionCookie);
-      // Fetch followers/following in the background so the follow check works when logged in.
+      // Load followers/following FIRST so Follow Check has data right after login.
+      // Start the heavy reel deep scan only after the first pages arrive (or after
+      // 6 seconds) so the two Instagram request streams do not collide with 429s.
       void (async () => {
+        let deepStarted = false;
+        const maybeStartDeep = () => {
+          if (deepStarted) return;
+          deepStarted = true;
+          void scanReelsDeep(accountKey, cookie);
+        };
+        const fallbackTimer = setTimeout(maybeStartDeep, 6000);
         try {
           setIsFetchingFollows(true);
-          const res = await androidFetchFollowLists(payload.sessionCookie!, '');
+          const res = await syncFollowLists(accountKey, cookie, { onFirstData: maybeStartDeep });
           if (res.followers.length === 0 && res.following.length === 0) {
             if (res.error) setFollowError(res.error);
-            return;
+            followAutoTriedRef.current = '';
+          } else if (res.error) {
+            setFollowError(res.error);
+          } else {
+            setFollowError(null);
           }
-          const latest = (await loadAccountVault(accountKey)) || null;
-          if (!latest) return;
-          const updated: AccountVault = {
-            ...latest,
-            updatedAt: Date.now(),
-            followers: res.followers.length > 0 ? res.followers : (latest.followers || []),
-            following: res.following.length > 0 ? res.following : (latest.following || []),
-          };
-          await saveAccountVault(updated);
-          setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
-          if (res.error) setFollowError(res.error);
         } catch (err: any) {
           setFollowError(err?.message || 'Could not load follow lists.');
+          followAutoTriedRef.current = '';
         } finally {
+          clearTimeout(fallbackTimer);
           setIsFetchingFollows(false);
+          maybeStartDeep();
         }
       })();
     }
@@ -1172,35 +1241,29 @@ export default function App() {
       setSessionIssue(msg);
       return;
     }
+    const accountKey = activeVault.accountKey;
     setFollowError(null);
     setIsFetchingFollows(true);
     try {
-      const res = await androidFetchFollowLists(cookie, '');
-      const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
-      const nextFollowers = res.followers.length > 0 ? res.followers : (latest.followers || []);
-      const nextFollowing = res.following.length > 0 ? res.following : (latest.following || []);
-      if (res.followers.length > 0 || res.following.length > 0) {
-        const updated: AccountVault = {
-          ...latest,
-          updatedAt: Date.now(),
-          followers: nextFollowers,
-          following: nextFollowing,
-        };
-        await saveAccountVault(updated);
-        setActiveVault((prev) => (prev && prev.accountKey === updated.accountKey ? updated : prev));
-        setVaults(await listSavedVaults());
-      }
-      if (res.followers.length === 0 || res.following.length === 0) {
+      const res = await syncFollowLists(accountKey, cookie);
+      setVaults(await listSavedVaults());
+      if (res.followers.length === 0 && res.following.length === 0) {
         const msg = res.error || 'Could not load both followers and following lists. Sign in again and retry.';
+        setFollowError(msg);
+        followAutoTriedRef.current = '';
+        showToast(msg);
+      } else if (res.followers.length === 0 || res.following.length === 0) {
+        const msg = res.error || 'Loaded only one of the two lists. Tap Refresh to finish.';
         setFollowError(msg);
         showToast(msg);
       } else {
-        setFollowError(null);
+        setFollowError(res.error || null);
         showToast(`Follow check loaded: ${res.followers.length} followers, ${res.following.length} following`);
       }
     } catch (err: any) {
       const msg = err?.message || 'Could not load follow lists.';
       setFollowError(msg);
+      followAutoTriedRef.current = '';
       showToast(msg);
     } finally {
       setIsFetchingFollows(false);
