@@ -177,10 +177,10 @@ export function parseInstagramHtmlExport(html: string, fileName: string): HtmlEx
     // Reaction summaries on a message: <ul class="_a6-q"><li><span>❤Name</span></li></ul>.
     // Read them, then strip them so they are not mixed into the message text.
     const reactions: HtmlExportReaction[] = [];
-    const reactionListRe = /<ul class="_a6-q">([\s\S]*?)<\/ul>/gi;
+    const reactionListRe = /<ul[^>]*class="[^"]*_a6-q[^"]*"[^>]*>([\s\S]*?)<\/ul>/gi;
     let listMatch: RegExpExecArray | null;
     while ((listMatch = reactionListRe.exec(body))) {
-      const spanRe = /<li>\s*<span>([\s\S]*?)<\/span>\s*<\/li>/gi;
+      const spanRe = /<li[^>]*>(?:\s*<span[^>]*>)?([\s\S]*?)(?:<\/span>)?\s*<\/li>/gi;
       let spanMatch: RegExpExecArray | null;
       while ((spanMatch = spanRe.exec(listMatch[1]))) {
         const raw = htmlToText(spanMatch[1]);
@@ -188,8 +188,8 @@ export function parseInstagramHtmlExport(html: string, fileName: string): HtmlEx
         if (emoji) reactions.push({ reaction: emoji, actor: rest || undefined });
       }
     }
-    if (reactions.length > 0 || /<ul class="_a6-q">/i.test(body)) {
-      body = body.replace(/<ul class="_a6-q">[\s\S]*?<\/ul>/gi, '');
+    if (reactions.length > 0 || /<ul[^>]*class="[^"]*_a6-q[^"]*"/i.test(body)) {
+      body = body.replace(/<ul[^>]*class="[^"]*_a6-q[^"]*"[^>]*>[\s\S]*?<\/ul>/gi, '');
     }
 
     const href = parseAnchorHref(body);
@@ -227,7 +227,7 @@ export function parseInstagramHtmlExport(html: string, fileName: string): HtmlEx
     }
 
     if (reactions.length > 0) msg.reactions = reactions;
-    if (!msg.share && !msg.content) continue;
+    if (!msg.share && !msg.content && reactions.length === 0) continue;
     messages.push(msg);
     if (!senders.includes(sender)) senders.push(sender);
   }

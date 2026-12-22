@@ -1,4 +1,4 @@
-import type { FriendDossier } from '../types/reel';
+import type { FollowUser, FriendDossier } from '../types/reel';
 import {
   buildFriendsFromDirectInbox,
   extractDirectItemData,
@@ -12,6 +12,7 @@ import {
   callGraphQLAsync,
   FULL_HISTORY_PAGE_COUNT,
   INITIAL_PAGE_COUNT,
+  invokeBridgeAsync,
   type ThreadArchiveBatch,
 } from './androidGraphql';
 import { loadThreadArchive, mergeLegacyItems, saveThreadArchive } from './vaultDb';
@@ -21,6 +22,9 @@ interface AndroidReelWrappedNative {
   cancelOfficialInstagramLogin?: () => void;
   getSavedInstagramCookies?: () => string;
   fetchInstagramApi: (apiPathAndQuery: string, cookieHeader: string) => string;
+  fetchInstagramApiAsync?: (reqId: string, apiPathAndQuery: string, cookieHeader: string) => void;
+  resolveReelVideoAsync?: (reqId: string, shortcode: string, cookieHeader: string) => void;
+  openExternalUrl?: (url: string) => void;
   fetchInstagramApiBatch?: (pathsJson: string, cookieHeader: string) => string;
   fetchInstagramApiBatchAsync?: (reqId: string, pathsJson: string, cookieHeader: string) => void;
   fetchInstagramGraphQL?: (
@@ -1015,4 +1019,167 @@ export function androidSavePngDataUrl(dataUrl: string, filename: string): boolea
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolves a playable MP4 URL for a Reel shortcode on Android using the
+ * signed-in Instagram session (or public reel embed fallback).
+ */
+export async function androidResolveReelVideo(
+  shortcodeOrUrl: string,
+  cookieHeader?: string
+): Promise<{ videoUrl: string; directUrl: string } | null> {
+  const bridge = window.AndroidReelWrapped;
+  if (!bridge?.resolveReelVideoAsync) return null;
+  const codeMatch = String(shortcodeOrUrl || '').match(
+    /(?:instagram\.com\/(?:[^/?#]+\/)?(?:reel|reels|p|tv)\/|^)([A-Za-z0-9_-]{5,24})/i
+  );
+  const shortcode = codeMatch ? codeMatch[1] : '';
+  if (!shortcode) return null;
+
+  const cookies = cookieHeader || getAndroidSavedCookies();
+  const raw = await invokeBridgeAsync(
+    (reqId) => bridge.resolveReelVideoAsync!(reqId, shortcode, cookies),
+    20_000
+  );
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const directUrl = String(parsed?.videoUrl || '').trim();
+    if (!directUrl.startsWith('https://')) return null;
+    return {
+      directUrl,
+      videoUrl: `/api/ig/media-proxy?url=${encodeURIComponent(directUrl)}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Async single-endpoint Instagram REST request via the Android bridge so the
+ * WebView UI thread stays responsive during paginated fetches.
+ */
+export async function androidFetchDirectJsonAsync(
+  apiPathAndQuery: string,
+  cookieHeader: string,
+  timeoutMs: number = 25_000
+): Promise<{ status: number; json: any | null }> {
+  const bridge = window.AndroidReelWrapped;
+  if (!bridge) {
+    return { status: 0, json: null };
+  }
+  if (!bridge.fetchInstagramApiAsync) {
+    return androidFetchDirectJson(apiPathAndQuery, cookieHeader);
+  }
+  const raw = await invokeBridgeAsync(
+    (reqId) => bridge.fetchInstagramApiAsync!(reqId, apiPathAndQuery, cookieHeader),
+    timeoutMs
+  );
+  if (!raw) {
+    return { status: 0, json: null };
+  }
+  try {
+    const outer = JSON.parse(raw);
+    let parsed: any = null;
+    try {
+      parsed = outer.body ? JSON.parse(outer.body) : null;
+    } catch {
+      parsed = null;
+    }
+    return { status: Number(outer.status || 0), json: parsed };
+  } catch {
+    return { status: 0, json: null };
+  }
+}
+
+/**
+ * Fetches the signed-in user's followers and following lists from Instagram.
+ * Best-effort and paginated; returns empty arrays on failure.
+ */
+export async function androidFetchFollowLists(
+  rawCookie: string,
+  viewerPk: string
+): Promise<{ followers: FollowUser[]; following: FollowUser[]; error?: string }> {
+  const parsedAuth = parseSessionCookieBasics(rawCookie);
+  let pk = String(viewerPk || parsedAuth.dsUserId || '').trim();
+  if (!pk && parsedAuth.sessionid) {
+    try {
+      const profile = await androidFetchViewerProfileAsync(rawCookie);
+      pk = String(profile?.pk || '').trim();
+    } catch {
+      pk = '';
+    }
+  }
+  const out = { followers: [] as FollowUser[], following: [] as FollowUser[], error: undefined as string | undefined };
+  if (!parsedAuth.sessionid) {
+    out.error = 'No session cookie. Sign in with Instagram first.';
+    return out;
+  }
+  if (!pk) {
+    out.error = 'Could not resolve your Instagram user id. Sign in again.';
+    return out;
+  }
+
+  const fetchList = async (kind: 'followers' | 'following'): Promise<{ users: FollowUser[]; status: number; message: string }> => {
+    const collected: FollowUser[] = [];
+    const seen = new Set<string>();
+    let maxId: string | null = null;
+    let lastStatus = 0;
+    let lastMessage = '';
+    for (let page = 0; page < 50; page++) {
+      const qs = maxId
+        ? `?count=100&max_id=${encodeURIComponent(maxId)}&search_surface=follow_list_page`
+        : '?count=100&search_surface=follow_list_page';
+      const res = await androidFetchDirectJsonAsync(
+        `api/v1/friendships/${encodeURIComponent(pk)}/${kind}/${qs}`,
+        parsedAuth.cookieHeader
+      );
+      lastStatus = Number(res?.status || 0);
+      const users: any[] = Array.isArray(res?.json?.users) ? res.json.users : [];
+      lastMessage = String(res?.json?.message || '');
+      for (const u of users) {
+        const username = String(u?.username || '').replace(/^@/, '');
+        if (!username || seen.has(username.toLowerCase())) continue;
+        seen.add(username.toLowerCase());
+        collected.push({
+          username: `@${username}`,
+          fullName: String(u?.full_name || ''),
+          avatar: String(u?.profile_pic_url || u?.profile_pic_url_hd || ''),
+          pk: String(u?.pk || u?.id || ''),
+        });
+      }
+      const next = res?.json?.next_max_id ? String(res.json.next_max_id) : '';
+      const hasMore = Boolean(next) && next !== maxId && res?.json?.has_more !== false;
+      if (users.length === 0 || !hasMore) break;
+      maxId = next;
+      await new Promise((r) => setTimeout(r, 350));
+    }
+    return { users: collected, status: lastStatus, message: lastMessage };
+  };
+
+  try {
+    const r = await fetchList('followers');
+    out.followers = r.users;
+    if (out.followers.length === 0 && (r.status >= 400 || r.status === 0 || r.message)) {
+      out.error = r.message || `Followers request failed (HTTP ${r.status || 'network'}).`;
+    }
+  } catch (e: any) {
+    out.followers = [];
+    out.error = e?.message || 'Could not load followers.';
+  }
+  try {
+    const r = await fetchList('following');
+    out.following = r.users;
+    if (out.following.length === 0 && (r.status >= 400 || r.status === 0 || r.message) && !out.error) {
+      out.error = r.message || `Following request failed (HTTP ${r.status || 'network'}).`;
+    }
+  } catch (e: any) {
+    out.following = [];
+    if (!out.error) out.error = e?.message || 'Could not load following.';
+  }
+  if (out.followers.length === 0 && out.following.length === 0 && !out.error) {
+    out.error = 'Instagram returned empty lists. You may need to sign in again.';
+  }
+  return out;
 }

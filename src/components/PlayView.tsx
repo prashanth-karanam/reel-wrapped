@@ -30,6 +30,9 @@ import decoBurst from '../assets/play/deco_sparkle_burst-8pt_white_02_01.svg';
 import decoGlowOrb from '../assets/play/deco_glow_orb-wide_white_01.svg';
 import decoSpeedLines from '../assets/play/deco_shine_speed-lines-diagonal_white_01_01.svg';
 import xpGloss from '../assets/play/gr_xp-glossy_01.svg';
+import fireLoop from '../assets/play/fx_fire_loop.json';
+import phoenixDance from '../assets/play/fx_phoenix_dance.json';
+import { Lottie } from 'lottie-react';
 
 interface PlayViewProps {
   friends: FriendDossier[];
@@ -37,7 +40,7 @@ interface PlayViewProps {
   avatar?: string;
 }
 
-type BannerThemeId = 'aurora' | 'cyber' | 'synthwave' | 'gold' | 'glacier' | 'holo';
+type BannerThemeId = 'aurora' | 'cyber' | 'synthwave' | 'gold' | 'glacier' | 'holo' | 'phoenix';
 
 interface BannerTheme {
   id: BannerThemeId;
@@ -103,6 +106,15 @@ const BANNER_THEMES: BannerTheme[] = [
     accent: '#e879f9',
     glowA: '#22d3ee',
     glowB: '#e879f9',
+  },
+  {
+    id: 'phoenix',
+    name: 'Phoenix',
+    background: bgGold,
+    sparkles: decoBurst,
+    accent: '#f97316',
+    glowA: '#f97316',
+    glowB: '#fbbf24',
   },
 ];
 
@@ -293,6 +305,19 @@ function Banner({ account, username, avatar }: { account: ReturnType<typeof buil
         <div className="pb-orb pb-orb-2" aria-hidden="true" />
         <div className="pb-sheen" aria-hidden="true" />
 
+        <div
+          className="pb-lottie"
+          aria-hidden="true"
+          style={{ mixBlendMode: 'screen', opacity: theme.id === 'phoenix' ? 0.85 : 0.55 }}
+        >
+          <Lottie
+            src={theme.id === 'phoenix' ? phoenixDance : fireLoop}
+            loop
+            autoplay
+            style={{ width: '100%', height: '100%' }}
+          />
+        </div>
+
         <div className="relative z-10 p-5 sm:p-7">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4 min-w-0">
@@ -381,7 +406,7 @@ function Banner({ account, username, avatar }: { account: ReturnType<typeof buil
             </button>
           );
         })}
-        <span className="text-[10px] text-slate-400 ml-auto">CC0 art from freegameui.net</span>
+        <span className="text-[10px] text-slate-400 ml-auto">CC0 art + free Lottie (Lottie Simple)</span>
       </div>
     </section>
   );

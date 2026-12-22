@@ -1,5 +1,6 @@
 import type { FriendDossier } from '../types/reel';
 import { buildFriendsFromDirectInbox } from './directInboxParser';
+import { decodeIgMojibake } from './mojibake';
 
 /**
  * Instagram's web client no longer serves the legacy /api/v1/direct_v2/* REST
@@ -184,7 +185,7 @@ function ensureAsyncReceiver(): void {
   }
 }
 
-function invokeBridgeAsync(
+export function invokeBridgeAsync(
   invoker: (reqId: string) => void,
   timeoutMs: number = 35_000
 ): Promise<string> {
@@ -298,30 +299,127 @@ function isInstagramReelOrPostUrl(url: string): boolean {
   return /instagram\.com\/(?:[^/?#]+\/)?(?:reel|reels|p|tv)\//i.test(url);
 }
 
+function unwrapReactionNodes(raw: unknown): any[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((entry) => (entry && typeof entry === 'object' && 'node' in entry ? entry.node : entry));
+  }
+  if (typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (Array.isArray(obj.edges)) {
+      return obj.edges.map((e: any) => (e && typeof e === 'object' && 'node' in e ? e.node : e));
+    }
+    if (Array.isArray(obj.nodes)) return obj.nodes;
+    if (Array.isArray(obj.items)) return obj.items;
+    if (Array.isArray(obj.emojis)) return obj.emojis;
+  }
+  return [];
+}
+
+let loggedReactionShapeOnce = false;
+
+function extractSlideMessageReactions(message: any): {
+  emojis: Array<{ emoji: string; timestamp?: number }>;
+  likes: Array<{ timestamp?: number }>;
+} {
+  const emojis: Array<{ emoji: string; timestamp?: number }> = [];
+  const likes: Array<{ timestamp?: number }> = [];
+
+  const candidates = [
+    message?.msg_reactions,
+    message?.reactions,
+    message?.message_reactions,
+    message?.emoji_reactions,
+    message?.ig_message_reactions,
+    message?.slide_message_reactions,
+    message?.reaction_summary,
+    message?.reactions_summary,
+    message?.content?.reactions,
+    message?.content?.msg_reactions,
+  ];
+
+  for (const cand of candidates) {
+    if (!cand) continue;
+    if (typeof cand === 'object' && !Array.isArray(cand) && Array.isArray((cand as any).likes)) {
+      for (const l of (cand as any).likes) {
+        const ts = l?.timestamp ?? l?.reaction_timestamp ?? l?.timestamp_ms;
+        likes.push(ts ? { timestamp: ts } : {});
+      }
+    }
+    const list = unwrapReactionNodes(cand);
+    for (const r of list) {
+      if (!r || typeof r !== 'object') {
+        if (typeof r === 'string' && r.trim()) {
+          emojis.push({ emoji: decodeIgMojibake(r.trim()) });
+        }
+        continue;
+      }
+      const rawEmoji =
+        r.reaction ??
+        r.emoji ??
+        r.reaction_unicode ??
+        r.emoji_char ??
+        r.reaction_emoji ??
+        r.text ??
+        r.glyph ??
+        r.value ??
+        '';
+      const emoji = decodeIgMojibake(String(rawEmoji || '').trim());
+      if (!emoji) continue;
+      const timestamp = r.timestamp ?? r.reaction_timestamp ?? r.timestamp_ms ?? r.created_at;
+      const count = Number(r.count ?? r.reaction_count ?? 1);
+      const repeat = Number.isFinite(count) && count > 1 ? Math.min(200, Math.floor(count)) : 1;
+      for (let i = 0; i < repeat; i++) {
+        emojis.push(timestamp ? { emoji, timestamp } : { emoji });
+      }
+    }
+    if (emojis.length > 0 || likes.length > 0) break;
+  }
+
+  // Fallback for map-shaped reaction summaries like { "❤️": 3 }.
+  if (emojis.length === 0 && likes.length === 0 && message?.reaction_summary && typeof message.reaction_summary === 'object' && !Array.isArray(message.reaction_summary)) {
+    for (const [k, v] of Object.entries(message.reaction_summary)) {
+      const n = Number(v);
+      const emoji = decodeIgMojibake(String(k || '').trim());
+      if (emoji && Number.isFinite(n) && n > 0 && !/^[a-z0-9_]+$/i.test(emoji)) {
+        const repeat = Math.min(200, Math.floor(n));
+        for (let i = 0; i < repeat; i++) emojis.push({ emoji });
+      }
+    }
+  }
+
+  if (!loggedReactionShapeOnce && emojis.length === 0 && likes.length === 0 && message && typeof message === 'object') {
+    for (const key of Object.keys(message)) {
+      if (/react/i.test(key) && message[key] != null) {
+        const val = message[key];
+        const nonEmpty = Array.isArray(val) ? val.length > 0 : typeof val === 'object' ? Object.keys(val).length > 0 : Boolean(val);
+        if (nonEmpty) {
+          loggedReactionShapeOnce = true;
+          bridge()?.logDiag?.(`[RW] reactionShape ${key}=${JSON.stringify(val).slice(0, 180)}`);
+          break;
+        }
+      }
+    }
+  }
+
+  return { emojis, likes };
+}
+
 /** Converts a Slide message into the item shape the dossier parser understands. */
 function toLegacyItem(message: any, senderPk: string): any | null {
   const timestampMs = Number(message?.timestamp_ms || 0);
   if (!timestampMs) return null;
 
-  const reactionsRaw: any[] = Array.isArray(message?.msg_reactions)
-    ? message.msg_reactions
-    : Array.isArray(message?.reactions)
-    ? message.reactions
-    : [];
-  const emojiReactions = reactionsRaw
-    .map((r) => {
-      const emoji = String(r?.reaction || r?.emoji || '');
-      if (!emoji) return null;
-      const timestamp = r?.timestamp ?? r?.reaction_timestamp;
-      return timestamp ? { emoji, timestamp } : { emoji };
-    })
-    .filter(Boolean);
+  const { emojis: emojiReactions, likes: likeReactions } = extractSlideMessageReactions(message);
+  const reactionsField: Record<string, unknown> = {};
+  if (emojiReactions.length > 0) reactionsField.emojis = emojiReactions;
+  if (likeReactions.length > 0) reactionsField.likes = likeReactions;
 
   const base: Record<string, unknown> = {
     item_id: String(message?.id || message?.message_id || ''),
     user_id: senderPk,
     timestamp: timestampMs,
-    ...(emojiReactions.length > 0 ? { reactions: { emojis: emojiReactions } } : {}),
+    ...(emojiReactions.length > 0 || likeReactions.length > 0 ? { reactions: reactionsField } : {}),
   };
 
   const contentType = String(message?.content_type || '');
@@ -335,6 +433,13 @@ function toLegacyItem(message: any, senderPk: string): any | null {
       /REEL|CLIP|MEDIA_SHARE|XMA/i.test(contentType) ||
       isInstagramReelOrPostUrl(xmaUrl))
   ) {
+    const rawVideoUrl = String(
+      xma?.video_url ||
+        xma?.playable_url ||
+        xma?.preview_media?.video_versions?.[0]?.url ||
+        message?.content?.video_versions?.[0]?.url ||
+        ''
+    );
     return {
       ...base,
       item_type: 'xma_media_share',
@@ -343,6 +448,7 @@ function toLegacyItem(message: any, senderPk: string): any | null {
           target_url: xmaUrl,
           header_title_text: String(xma?.header_title_text || xma?.xmaHeaderTitle || ''),
           caption_body_text: String(xma?.caption_body_text || xma?.title_text || xma?.xmaTitle || ''),
+          ...(rawVideoUrl ? { video_url: rawVideoUrl } : {}),
           preview_image: {
             url: String(xma?.preview_image?.url || xma?.preview_cdn_url || xma?.preview_url || ''),
           },
@@ -353,7 +459,11 @@ function toLegacyItem(message: any, senderPk: string): any | null {
 
   if (contentType === 'TEXT' || message?.text_body || message?.content?.text_body) {
     const text = String(message?.text_body || message?.content?.text_body || '');
-    if (!text) return null;
+    if (!text) {
+      return emojiReactions.length > 0 || likeReactions.length > 0
+        ? { ...base, item_type: 'reaction_holder' }
+        : null;
+    }
     const inlineReel = text.match(/https?:\/\/(?:www\.)?instagram\.com\/(?:reel|reels)\/[A-Za-z0-9_-]+/i);
     if (inlineReel) {
       return {
@@ -371,6 +481,10 @@ function toLegacyItem(message: any, senderPk: string): any | null {
       };
     }
     return { ...base, item_type: 'text', text };
+  }
+
+  if (emojiReactions.length > 0 || likeReactions.length > 0) {
+    return { ...base, item_type: 'reaction_holder' };
   }
 
   return null;

@@ -1,0 +1,11 @@
+{
+  "versionCode": 5,
+  "versionName": "2.8.2",
+  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk",
+  "message": "InstaOne v2.8.2 is ready.",
+  "notes": [
+    "Fix Follow Check API path, pagination, and auto-check on login.",
+    "Fix DM emoji reaction extraction across GraphQL and cached vaults.",
+    "Automatic GitHub update check with direct APK download link."
+  ]
+}

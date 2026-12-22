@@ -296,6 +296,17 @@ export interface AccountVault {
   /** Reels watched from watch history (live scan) or videos_watched (export). */
   watchHistory?: WatchHistoryRecord | null;
   friends: FriendDossier[];
+  /** Followers list fetched from Instagram when logged in (for follow check). */
+  followers?: FollowUser[];
+  /** Following list fetched from Instagram when logged in (for follow check). */
+  following?: FollowUser[];
+}
+
+export interface FollowUser {
+  username: string;
+  fullName: string;
+  avatar?: string;
+  pk?: string;
 }
 
 export interface GlobalStats {

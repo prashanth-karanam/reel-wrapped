@@ -64,7 +64,7 @@ public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final String IG_WEB_APP_ID = "936619743392459";
-    private static final String IG_ASBD_ID = "129477";
+    private static final String IG_ASBD_ID = "359341";
     private static final String IG_ANDROID_UA =
             "Instagram 317.0.0.34.109 Android (33/13; 420dpi; 1080x2400; Google/google; Pixel 7; panther; gs201; en_US; 571888687)";
     private static final int FILE_CHOOSER_REQ = 1001;
@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
                     String path = uri.getPath();
                     if (path == null) path = "/";
                     if ("/api/ig/media-proxy".equals(path)) {
-                        return handleMediaProxy(uri.getQueryParameter("url"));
+                        return handleMediaProxy(uri.getQueryParameter("url"), request.getRequestHeaders());
                     }
                     if (path.startsWith("/api/android-async/")) {
                         String reqId = path.substring("/api/android-async/".length());
@@ -205,8 +205,12 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         long now = System.currentTimeMillis();
-        if (lastUpdateCheckMs == 0L || now - lastUpdateCheckMs > 5 * 60 * 1000L) {
+        if (lastUpdateCheckMs == 0L || now - lastUpdateCheckMs > 60 * 1000L) {
             checkForAppUpdate();
+            if (mainWebView != null) {
+                mainWebView.post(() -> mainWebView.evaluateJavascript(
+                        "window.__rwCheckForUpdate && window.__rwCheckForUpdate();", null));
+            }
         }
     }
 
@@ -216,30 +220,35 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 HttpURLConnection conn = (HttpURLConnection) new URL(
-                        "https://raw.githubusercontent.com/LoKL360/app-updates/main/reel-wrapped.json")
+                        "https://raw.githubusercontent.com/prashanth-karanam/reel-wrapped/main/update.json?t="
+                                + System.currentTimeMillis())
                         .openConnection();
+                conn.setUseCaches(false);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(10000);
                 conn.setRequestProperty("User-Agent", "ReelWrapped");
+                conn.setRequestProperty("Cache-Control", "no-cache");
                 String body = readStreamUtf8(conn.getInputStream());
                 JSONObject json = new JSONObject(body);
                 int remoteCode = json.optInt("versionCode", 0);
                 String apkUrl = json.optString("apkUrl", "");
+                if (apkUrl.isEmpty()) apkUrl = json.optString("latestApkUrl", "");
                 String versionName = json.optString("versionName", "");
-                String message = json.optString("message", "Please update to the new version of InstaOne.");
                 int localCode = getPackageManager()
                         .getPackageInfo(getPackageName(), 0).versionCode;
                 if (remoteCode <= localCode || apkUrl.isEmpty()) return;
                 pendingUpdateUrl = apkUrl;
                 runOnUiThread(() -> {
                     if (isFinishing()) return;
-                    updateBubble.setVisibility(View.VISIBLE);
-                    new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("InstaOne update available")
-                            .setMessage(message + "\n\nNew version: " + versionName)
-                            .setPositiveButton("Update", (d, w) -> openUrl(apkUrl))
-                            .setNegativeButton("Later", null)
-                            .show();
+                    if (mainWebView != null) {
+                        mainWebView.evaluateJavascript(
+                                "window.__rwCheckForUpdate && window.__rwCheckForUpdate();", null);
+                    } else {
+                        if (!versionName.isEmpty()) {
+                            updateBubble.setText("Update v" + versionName);
+                        }
+                        updateBubble.setVisibility(View.VISIBLE);
+                    }
                 });
             } catch (Exception ignored) {
             }
@@ -362,10 +371,19 @@ public class MainActivity extends Activity {
                 || lower.equals("instagram.com") || lower.endsWith(".instagram.com");
     }
 
-    private WebResourceResponse handleMediaProxy(String targetUrl) {
+    private WebResourceResponse handleMediaProxy(String targetUrl, Map<String, String> reqHeaders) {
         if (targetUrl == null || !targetUrl.startsWith("https://")) {
             return new WebResourceResponse("text/plain", "UTF-8", 400, "Bad Request", null,
                     new ByteArrayInputStream(new byte[0]));
+        }
+        String rangeHeader = null;
+        if (reqHeaders != null) {
+            for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
+                if ("range".equalsIgnoreCase(e.getKey())) {
+                    rangeHeader = e.getValue();
+                    break;
+                }
+            }
         }
         try {
             String currentUrl = targetUrl;
@@ -378,8 +396,12 @@ public class MainActivity extends Activity {
                 HttpURLConnection conn = (HttpURLConnection) u.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(10000);
-                conn.setReadTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("User-Agent", cachedMobileWebUa);
                 conn.setRequestProperty("Referer", "https://www.instagram.com/");
+                if (rangeHeader != null && !rangeHeader.isEmpty()) {
+                    conn.setRequestProperty("Range", rangeHeader);
+                }
                 int code = conn.getResponseCode();
                 if (code >= 300 && code < 400) {
                     String loc = conn.getHeaderField("Location");
@@ -392,13 +414,124 @@ public class MainActivity extends Activity {
                 if (contentType == null) contentType = "application/octet-stream";
                 int semi = contentType.indexOf(';');
                 if (semi > 0) contentType = contentType.substring(0, semi).trim();
+                Map<String, String> respHeaders = new LinkedHashMap<>();
+                respHeaders.put("Access-Control-Allow-Origin", "*");
+                String acceptRanges = conn.getHeaderField("Accept-Ranges");
+                respHeaders.put("Accept-Ranges", acceptRanges != null ? acceptRanges : "bytes");
+                String contentRange = conn.getHeaderField("Content-Range");
+                if (contentRange != null && !contentRange.isEmpty()) {
+                    respHeaders.put("Content-Range", contentRange);
+                }
+                String contentLength = conn.getHeaderField("Content-Length");
+                if (contentLength != null && !contentLength.isEmpty()) {
+                    respHeaders.put("Content-Length", contentLength);
+                }
+                String reason = code == 206 ? "Partial Content" : "OK";
                 InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-                return new WebResourceResponse(contentType, null, code, "OK", null, in);
+                return new WebResourceResponse(contentType, null, code, reason, respHeaders, in);
             }
         } catch (Exception ignored) {
         }
         return new WebResourceResponse("text/plain", "UTF-8", 502, "Bad Gateway", null,
                 new ByteArrayInputStream(new byte[0]));
+    }
+
+    private static String shortcodeToMediaId(String shortcode) {
+        if (shortcode == null || shortcode.isEmpty()) return "";
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        java.math.BigInteger id = java.math.BigInteger.ZERO;
+        java.math.BigInteger base = java.math.BigInteger.valueOf(64);
+        for (int i = 0; i < shortcode.length(); i++) {
+            int idx = alphabet.indexOf(shortcode.charAt(i));
+            if (idx < 0) return "";
+            id = id.multiply(base).add(java.math.BigInteger.valueOf(idx));
+        }
+        return id.toString();
+    }
+
+    private static String firstVideoUrlFromMediaItem(JSONObject item) {
+        if (item == null) return "";
+        org.json.JSONArray videos = item.optJSONArray("video_versions");
+        if (videos != null && videos.length() > 0) {
+            JSONObject v = videos.optJSONObject(0);
+            if (v != null && !v.optString("url", "").isEmpty()) {
+                return v.optString("url", "");
+            }
+        }
+        org.json.JSONArray carousel = item.optJSONArray("carousel_media");
+        if (carousel != null) {
+            for (int i = 0; i < carousel.length(); i++) {
+                String nested = firstVideoUrlFromMediaItem(carousel.optJSONObject(i));
+                if (!nested.isEmpty()) return nested;
+            }
+        }
+        return item.optString("video_url", "");
+    }
+
+    private static String unescapeJsonUrl(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        return raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&");
+    }
+
+    private String resolveReelVideoUrl(String shortcode, String cookies) {
+        String cleanCode = shortcode == null ? "" : shortcode.replaceAll("[^A-Za-z0-9_-]", "");
+        if (cleanCode.isEmpty()) return "";
+        String mediaId = shortcodeToMediaId(cleanCode);
+        if (!mediaId.isEmpty() && cookies != null && !cookies.isEmpty()) {
+            String[] hosts = new String[]{"https://www.instagram.com/", "https://i.instagram.com/"};
+            for (String host : hosts) {
+                ApiResult r = fetchApi(host, "api/v1/media/" + mediaId + "/info/", cookies);
+                if (r.status == 200 && r.isJson()) {
+                    try {
+                        JSONObject root = new JSONObject(r.body);
+                        org.json.JSONArray items = root.optJSONArray("items");
+                        if (items != null && items.length() > 0) {
+                            String vUrl = firstVideoUrlFromMediaItem(items.optJSONObject(0));
+                            if (vUrl.startsWith("https://")) return vUrl;
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        // Fallback: embed / reel page HTML with signed-in cookies when available.
+        String[] pageUrls = new String[]{
+                "https://www.instagram.com/reel/" + cleanCode + "/embed/captioned/",
+                "https://www.instagram.com/reel/" + cleanCode + "/"
+        };
+        for (String pageUrl : pageUrls) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(pageUrl).openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
+                conn.setInstanceFollowRedirects(true);
+                conn.setRequestProperty("User-Agent", cachedMobileWebUa);
+                conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+                conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                if (cookies != null && !cookies.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookies);
+                }
+                int status = conn.getResponseCode();
+                if (status >= 400) continue;
+                String html = readStreamUtf8(conn.getInputStream());
+                String found = firstGroup("\"video_url\"\\s*:\\s*\"(https:[^\"]+)\"", html);
+                if (found == null) {
+                    found = firstGroup("\"playback_url\"\\s*:\\s*\"(https:[^\"]+)\"", html);
+                }
+                if (found == null) {
+                    found = firstGroup("<meta[^>]+property=\"og:video(?::secure_url)?\"[^>]+content=\"(https:[^\"]+)\"", html);
+                }
+                if (found != null) {
+                    String unescaped = unescapeJsonUrl(found);
+                    if (unescaped.startsWith("https://")) return unescaped;
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return "";
     }
 
     private static String extractCookieValue(String cookieHeader, String targetName) {
@@ -548,6 +681,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void applyAndroidApiHeaders(HttpURLConnection conn, String cookies, String csrf) {
+        conn.setRequestProperty("User-Agent", IG_ANDROID_UA);
+        conn.setRequestProperty("Accept", "*/*");
+        conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+        conn.setRequestProperty("X-IG-App-ID", IG_WEB_APP_ID);
+        conn.setRequestProperty("X-ASBD-ID", IG_ASBD_ID);
+        conn.setRequestProperty("X-IG-WWW-Claim", "0");
+        conn.setRequestProperty("Sec-Fetch-Dest", "empty");
+        conn.setRequestProperty("Sec-Fetch-Mode", "cors");
+        conn.setRequestProperty("Sec-Fetch-Site", "none");
+        conn.setRequestProperty("Cookie", cookies);
+        if (csrf != null && !csrf.isEmpty()) {
+            conn.setRequestProperty("X-CSRFToken", csrf);
+        }
+    }
+
     private ApiResult fetchApi(String base, String path, String cookies) {
         HttpURLConnection conn = null;
         try {
@@ -557,7 +706,12 @@ public class MainActivity extends Activity {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(15000);
             conn.setInstanceFollowRedirects(true);
-            applyWebHeaders(conn, cookies, extractCookieValue(cookies, "csrftoken"));
+            String csrf = extractCookieValue(cookies, "csrftoken");
+            if (base != null && base.contains("i.instagram.com")) {
+                applyAndroidApiHeaders(conn, cookies, csrf);
+            } else {
+                applyWebHeaders(conn, cookies, csrf);
+            }
             int status = conn.getResponseCode();
             InputStream in = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             return new ApiResult(status, readStreamUtf8(in));
@@ -979,6 +1133,14 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void fetchInstagramApiAsync(String reqId, String apiPathAndQuery, String cookieHeader) {
+            new Thread(() -> {
+                String result = fetchInstagramApi(apiPathAndQuery, cookieHeader);
+                deliverAsyncResult(reqId, result);
+            }).start();
+        }
+
+        @JavascriptInterface
         public String fetchInstagramApi(String apiPathAndQuery, String cookieHeader) {
             String path = apiPathAndQuery == null ? "" : apiPathAndQuery;
             Log.i(TAG, "bridge fetch: " + path);
@@ -1068,6 +1230,31 @@ public class MainActivity extends Activity {
                 Log.w(TAG, "api batch failed: " + e);
                 return "{\"results\":[]}";
             }
+        }
+
+        @JavascriptInterface
+        public void resolveReelVideoAsync(String reqId, String shortcode, String cookieHeader) {
+            new Thread(() -> {
+                String cookies = (cookieHeader == null || cookieHeader.isEmpty())
+                        ? readInstagramCookies()
+                        : cookieHeader;
+                String videoUrl = resolveReelVideoUrl(shortcode, cookies);
+                try {
+                    JSONObject res = new JSONObject();
+                    res.put("videoUrl", videoUrl);
+                    deliverAsyncResult(reqId, res.toString());
+                } catch (Exception e) {
+                    deliverAsyncResult(reqId, "{\"videoUrl\":\"\"}");
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void openExternalUrl(String url) {
+            if (url == null) return;
+            String trimmed = url.trim();
+            if (!trimmed.startsWith("https://")) return;
+            runOnUiThread(() -> openUrl(trimmed));
         }
 
         @JavascriptInterface

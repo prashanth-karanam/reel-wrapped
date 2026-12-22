@@ -178,6 +178,13 @@ html {
   transform: skewX(-18deg);
   animation: pb-sheen 7s ease-in-out infinite;
 }
+.pb-lottie {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+}
 .pb-xp-track {
   height: 0.65rem;
   border-radius: 9999px;
@@ -220,4 +227,5 @@ html {
   .pb-sparkles, .pb-orb-1, .pb-orb-2, .pb-sheen, .pb-slot-card.is-spinning, .pb-slot-card.is-win {
     animation: none !important;
   }
+  .pb-lottie { display: none !important; }
 }

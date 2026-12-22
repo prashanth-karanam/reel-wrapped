@@ -46,6 +46,9 @@ import {
 import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
 import { buildFriendsFromDirectInbox, friendNeedsDeepScan } from './directInboxParser';
 import { parseHtmlExportDate, parseInstagramHtmlExport } from './htmlExportParser';
+import { mergeLegacyItems } from './vaultDb';
+import { buildFollowCheck } from './followCheck';
+import { parseUpdateManifest } from './update';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
   assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
@@ -943,4 +946,99 @@ test('XP levels and friendship XP use visible activity rules', () => {
   assert.equal(account.friends[0].xp, 1750);
   assert.equal(account.xp, 1750);
   assert.equal(account.level, 3);
+});
+
+test('threadItemsFromDetail extracts reactions from arrays, Relay edges, REST objects, and non-text items', () => {
+  const detail = threadItemsFromDetail({
+    data: {
+      fetch__SlideThread: {
+        id: 'slide_1',
+        as_ig_direct_thread: {
+          id: '1',
+          viewer: { id: '10' },
+          slide_messages: {
+            edges: [
+              {
+                node: {
+                  id: 'm_arr',
+                  sender_igid: '20',
+                  timestamp_ms: 1730000001000,
+                  content_type: 'TEXT',
+                  text_body: 'hello',
+                  msg_reactions: [{ reaction: '😂', timestamp: 1730000002000 }],
+                },
+              },
+              {
+                node: {
+                  id: 'm_conn',
+                  sender_igid: '20',
+                  timestamp_ms: 1730000003000,
+                  content_type: 'IMAGE',
+                  msg_reactions: {
+                    edges: [{ node: { emoji_char: '🔥' } }],
+                  },
+                },
+              },
+              {
+                node: {
+                  id: 'm_rest',
+                  sender_igid: '10',
+                  timestamp_ms: 1730000004000,
+                  content_type: 'MEDIA',
+                  reactions: {
+                    likes: [{ timestamp: 1730000005000 }],
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(detail.items.length, 3);
+  assert.equal(detail.items[0].reactions?.emojis?.[0]?.emoji, '😂');
+  assert.equal(detail.items[1].item_type, 'reaction_holder');
+  assert.equal(detail.items[1].reactions?.emojis?.[0]?.emoji, '🔥');
+  assert.equal(detail.items[2].item_type, 'reaction_holder');
+  assert.equal(detail.items[2].reactions?.likes?.length, 1);
+
+  const merged = mergeLegacyItems(
+    [{ item_id: 'm_arr', user_id: '20', timestamp: 1730000001000, item_type: 'text', text: 'hello' }],
+    detail.items
+  );
+  const updated = merged.find((it) => it.item_id === 'm_arr');
+  assert.equal(updated?.reactions?.emojis?.[0]?.emoji, '😂');
+});
+
+test('buildFollowCheck identifies not-following-back, not-followed-back, and mutuals', () => {
+  assert.equal(buildFollowCheck([], [{ username: '@a', fullName: '' }]), null);
+  const res = buildFollowCheck(
+    [{ username: 'Alice', fullName: 'Alice' }, { username: '@carol', fullName: 'Carol' }],
+    [{ username: '@alice', fullName: 'Alice' }, { username: 'Bob', fullName: 'Bob' }]
+  );
+  assert.ok(res);
+  assert.deepEqual(res!.notFollowingBack.map((u) => u.username), ['@bob']);
+  assert.deepEqual(res!.notFollowedBack.map((u) => u.username), ['@carol']);
+  assert.deepEqual(res!.mutuals.map((u) => u.username), ['@alice']);
+});
+
+test('parseUpdateManifest returns direct APK update when remote versionCode is newer', () => {
+  assert.equal(parseUpdateManifest({ versionCode: 5, apkUrl: 'https://example.com/app.apk' }, 5), null);
+  assert.equal(parseUpdateManifest({ versionCode: 6, apkUrl: '' }, 5), null);
+  const info = parseUpdateManifest(
+    {
+      versionCode: 6,
+      versionName: '2.8.3',
+      apkUrl: 'https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.3/instaone-v2.8.3.apk',
+      message: 'Bug fixes',
+      notes: ['Fix follow check', 'Fix reactions'],
+    },
+    5
+  );
+  assert.ok(info);
+  assert.equal(info!.versionCode, 6);
+  assert.equal(info!.versionName, '2.8.3');
+  assert.ok(info!.url.endsWith('.apk'));
+  assert.equal(info!.notes.length, 2);
 });

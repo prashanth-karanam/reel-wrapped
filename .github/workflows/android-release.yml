@@ -1,0 +1,160 @@
+name: Build and Release Android APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'update.json'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Restore consistent Android debug keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          fi
+
+      - name: Compute next version and patch manifests
+        id: version
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const { execSync } = require('node:child_process');
+
+          const runNumber = Number(process.env.GITHUB_RUN_NUMBER || 1);
+          let currentRemoteCode = 0;
+          try {
+            const u = JSON.parse(fs.readFileSync('update.json', 'utf8'));
+            currentRemoteCode = Number(u.versionCode || 0);
+          } catch {}
+
+          const versionTs = fs.readFileSync('src/version.ts', 'utf8');
+          const localMatch = versionTs.match(/APP_VERSION_CODE\s*=\s*(\d+)/);
+          const localCode = localMatch ? Number(localMatch[1]) : 0;
+
+          const nextCode = Math.max(currentRemoteCode + 1, localCode + 1, 10 + runNumber);
+          const nextName = `2.8.${runNumber}`;
+
+          const patchedTs = versionTs
+            .replace(/export const APP_VERSION_NAME = '[^']*';/, `export const APP_VERSION_NAME = '${nextName}';`)
+            .replace(/export const APP_VERSION_CODE = \d+;/, `export const APP_VERSION_CODE = ${nextCode};`);
+          fs.writeFileSync('src/version.ts', patchedTs);
+
+          const gradle = fs.readFileSync('android/app/build.gradle', 'utf8');
+          const patchedGradle = gradle
+            .replace(/versionCode\s+\d+/, `versionCode ${nextCode}`)
+            .replace(/versionName\s+'[^']*'/, `versionName '${nextName}'`);
+          fs.writeFileSync('android/app/build.gradle', patchedGradle);
+
+          const commitMsg = execSync('git log -1 --pretty=%s').toString().trim();
+          const notesRaw = execSync('git log -n 4 --pretty=%s').toString().trim().split('\n').filter(Boolean);
+
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `version_code=${nextCode}\n`);
+          fs.appendFileSync(out, `version_name=${nextName}\n`);
+          fs.appendFileSync(out, `commit_msg=${commitMsg.replace(/\r?\n/g, ' ')}\n`);
+          fs.writeFileSync('/tmp/release_notes.json', JSON.stringify(notesRaw));
+          EOF
+
+      - name: Install dependencies, lint, test, and build web bundle
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          if [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK artifacts
+        run: |
+          mkdir -p release-assets
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/instaone-v${{ steps.version.outputs.version_name }}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-assets/instaone.apk"
+
+      - name: Publish GitHub Release with direct APK links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.version.outputs.version_name }}"
+          TITLE="InstaOne v${{ steps.version.outputs.version_name }}"
+          NOTES="${{ steps.version.outputs.commit_msg }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/*.apk --clobber
+          else
+            gh release create "$TAG" release-assets/*.apk \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+      - name: Update update.json on main
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          COMMIT_MSG: ${{ steps.version.outputs.commit_msg }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const code = Number(process.env.VERSION_CODE);
+          const name = process.env.VERSION_NAME;
+          const repo = process.env.REPO;
+          const commitMsg = process.env.COMMIT_MSG || `InstaOne v${name} is ready.`;
+          let notes = [];
+          try {
+            notes = JSON.parse(fs.readFileSync('/tmp/release_notes.json', 'utf8'));
+          } catch {}
+          const apkUrl = `https://github.com/${repo}/releases/download/v${name}/instaone-v${name}.apk`;
+          const payload = {
+            versionCode: code,
+            versionName: name,
+            apkUrl,
+            latestApkUrl: `https://github.com/${repo}/releases/latest/download/instaone.apk`,
+            message: `InstaOne v${name}: ${commitMsg}`,
+            notes,
+          };
+          fs.writeFileSync('update.json', JSON.stringify(payload, null, 2) + '\n');
+          EOF
+          git add update.json
+          git diff --cached --quiet || (git commit -m "chore: publish update.json for v${VERSION_NAME} [skip ci]" && git push origin HEAD:main)

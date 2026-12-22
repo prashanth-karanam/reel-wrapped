@@ -7,12 +7,37 @@ import {
   formatNum,
   type TurnTimestamp,
 } from './telemetry';
-import { extractReelShortcode } from './mojibake';
+import { decodeIgMojibake, extractReelShortcode } from './mojibake';
+import { normalizeEmoji } from './htmlExportParser';
 import type { FriendDossier, GhostMessage, HighlightDayBucket, ReelReactionHighlight, ReelReplyHighlight } from '../types/reel';
 import { createEmptyDayBucket } from './highlights';
 
 /** Replies or reactions later than this are not treated as a reaction to a Reel. */
 const MAX_REACTION_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+
+function extractItemReactions(item: any): Array<{ emoji: string; tsMs: number }> {
+  const out: Array<{ emoji: string; tsMs: number }> = [];
+  const raw = item?.reactions;
+  if (!raw) return out;
+  const emojiEntries: any[] = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw.emojis)
+    ? raw.emojis
+    : [];
+  for (const e of emojiEntries) {
+    const rawEmoji = e?.emoji ?? e?.reaction ?? e?.reaction_unicode ?? e?.emoji_char ?? '';
+    const emoji = normalizeEmoji(decodeIgMojibake(String(rawEmoji || '').trim()));
+    if (!emoji) continue;
+    const tsMs = parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? e?.timestamp_ms ?? 0);
+    out.push({ emoji, tsMs });
+  }
+  const likes: any[] = !Array.isArray(raw) && Array.isArray(raw.likes) ? raw.likes : [];
+  for (const like of likes) {
+    const tsMs = parseTimestampMs(like?.timestamp ?? like?.reaction_timestamp ?? like?.timestamp_ms ?? 0);
+    out.push({ emoji: '\u2764\uFE0F', tsMs });
+  }
+  return out;
+}
 
 function toLocalDateKey(tsMs: number): string {
   const d = new Date(tsMs);
@@ -73,6 +98,9 @@ export function extractDirectItemData(item: any) {
     : String(xmaRaw?.target_url || '');
   const rawVideoUrl = String(
     clipMedia?.video_versions?.[0]?.url ||
+      clipMedia?.video_url ||
+      xmaRaw?.video_url ||
+      xmaRaw?.playable_url ||
       item.visual_media?.media?.video_versions?.[0]?.url ||
       ''
   );
@@ -198,27 +226,14 @@ export async function buildFriendsFromDirectInbox(
 
       if (tsMs > 0) turns.push({ isMe, timestampMs: tsMs });
 
-      const emojis = item.reactions?.emojis || [];
-      for (const e of emojis) {
-        if (!e.emoji) continue;
-        reactionMap[e.emoji] = (reactionMap[e.emoji] || 0) + 1;
-        const rTs = parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? 0) || tsMs;
+      const itemReactions = extractItemReactions(item);
+      for (const r of itemReactions) {
+        reactionMap[r.emoji] = (reactionMap[r.emoji] || 0) + 1;
+        const rTs = r.tsMs || tsMs;
         if (rTs > 0) {
           const rb = dayBucket(toLocalDateKey(rTs));
-          rb.emojis[e.emoji] = (rb.emojis[e.emoji] || 0) + 1;
+          rb.emojis[r.emoji] = (rb.emojis[r.emoji] || 0) + 1;
           rb.reactions += 1;
-        }
-      }
-      const likes = item.reactions?.likes || [];
-      if (likes.length > 0) {
-        reactionMap['❤️'] = (reactionMap['❤️'] || 0) + likes.length;
-        for (const like of likes) {
-          const lTs = parseTimestampMs(like?.timestamp ?? like?.reaction_timestamp ?? 0) || tsMs;
-          if (lTs > 0) {
-            const lb = dayBucket(toLocalDateKey(lTs));
-            lb.emojis['❤️'] = (lb.emojis['❤️'] || 0) + 1;
-            lb.reactions += 1;
-          }
         }
       }
 
@@ -331,16 +346,10 @@ export async function buildFriendsFromDirectInbox(
         }
         // Fastest reaction on one of your Reels, when the reaction carries a time.
         if (cur.isMe) {
-          const reactions = [
-            ...(cur.item.reactions?.emojis || []).map((e: any) => ({
-              emoji: String(e?.emoji || ''),
-              ts: parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? 0),
-            })),
-            ...(cur.item.reactions?.likes || []).map((l: any) => ({
-              emoji: '\u2764\uFE0F',
-              ts: parseTimestampMs(l?.timestamp ?? l?.reaction_timestamp ?? 0),
-            })),
-          ];
+          const reactions = extractItemReactions(cur.item).map((r) => ({
+            emoji: r.emoji,
+            ts: r.tsMs,
+          }));
           for (const r of reactions) {
             if (!r.ts) continue;
             const seconds = (r.ts - cur.tsMs) / 1000;

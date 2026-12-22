@@ -1,4 +1,5 @@
-import { ExternalLink, Sparkles, X } from 'lucide-react';
+import { useState } from 'react';
+import { Check, Copy, Download, ExternalLink, Sparkles, X } from 'lucide-react';
 import type { UpdateInfo } from '../lib/update';
 import { APP_NAME, APP_VERSION_NAME } from '../version';
 
@@ -10,11 +11,29 @@ interface UpdateNoticeProps {
   onOpenBubble: () => void;
 }
 
+function openDirectApkUrl(url: string): void {
+  const bridge = (window as any)?.AndroidReelWrapped;
+  if (bridge?.openExternalUrl) {
+    try {
+      bridge.openExternalUrl(url);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  const win = window.open(url, '_blank', 'noopener,noreferrer');
+  if (!win) {
+    window.location.href = url;
+  }
+}
+
 /**
- * In-app update popup. Appears as soon as the editable GitHub update file
- * reports a higher version than this build.
+ * In-app update popup. Appears as soon as the GitHub update manifest reports
+ * a higher version than this build and offers a direct APK download link.
  */
 export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: UpdateNoticeProps) {
+  const [copied, setCopied] = useState(false);
+
   if (!info) return null;
 
   if (dismissed) {
@@ -31,8 +50,18 @@ export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: Updat
   }
 
   const openUpdate = () => {
-    window.open(info.url, '_blank', 'noopener,noreferrer');
+    openDirectApkUrl(info.url);
     onDismiss();
+  };
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(info.url);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
   };
 
   return (
@@ -85,14 +114,43 @@ export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: Updat
           </ul>
         )}
 
+        <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-600">Direct APK link</span>
+            <button
+              type="button"
+              onClick={() => void copyLink()}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          </div>
+          <a
+            href={info.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              if ((window as any)?.AndroidReelWrapped?.openExternalUrl) {
+                e.preventDefault();
+                openDirectApkUrl(info.url);
+              }
+            }}
+            className="flex items-center gap-1.5 text-[11px] font-mono text-rose-600 hover:underline break-all"
+          >
+            <span className="truncate">{info.url}</span>
+            <ExternalLink className="w-3 h-3 shrink-0" />
+          </a>
+        </div>
+
         <div className="space-y-2">
           <button
             type="button"
             onClick={openUpdate}
             className="w-full py-2.5 px-4 rounded-xl brand-gradient text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
           >
-            <ExternalLink className="w-4 h-4" />
-            <span>Update {APP_NAME} now</span>
+            <Download className="w-4 h-4" />
+            <span>Download {APP_NAME} v{info.versionName} APK</span>
           </button>
           <button
             type="button"

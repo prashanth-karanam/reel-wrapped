@@ -12,6 +12,7 @@ import {
   Rss,
   Trophy,
   Upload,
+  Users,
 } from 'lucide-react';
 import type {
   AccountVault,
@@ -51,6 +52,7 @@ import { WrappedStoryModal } from './components/WrappedStoryModal';
 import { AccountsModal } from './components/AccountsModal';
 import { OnboardingTutorial } from './components/OnboardingTutorial';
 import { FeedCheckView } from './components/FeedCheckView';
+import { FollowCheckView } from './components/FollowCheckView';
 import { PlayView } from './components/PlayView';
 import { Avatar } from './components/Avatar';
 import { Logo } from './components/Logo';
@@ -66,6 +68,7 @@ import type { InstagramAuthSuccessPayload } from './components/InstagramLoginFor
 import { friendNeedsDeepScan } from './lib/directInboxParser';
 import {
   androidScanFriendDeep,
+  androidFetchFollowLists,
   androidScanSession,
   androidScanThread,
   getAndroidSavedCookies,
@@ -75,7 +78,7 @@ import {
   requestBackgroundUsage,
 } from './lib/androidBridge';
 
-type AppTab = 'leaderboard' | 'play' | 'dossier' | 'ghost' | 'feed' | 'story';
+type AppTab = 'leaderboard' | 'play' | 'dossier' | 'ghost' | 'feed' | 'story' | 'follow';
 
 const ONBOARDING_STORAGE_KEY = 'rw_onboarding_done_v1';
 /** Conversations pulled per inbox slice during the initial / full sweep. */
@@ -84,6 +87,10 @@ const LOAD_MORE_BATCH = 15;
 const MAX_SCAN_PASSES = 60;
 /** Automatic scans are skipped if one already ran inside this window. */
 const AUTO_SCAN_COOLDOWN_MS = 20 * 60 * 1000;
+
+function friendReactionTotal(friend: FriendDossier): number {
+  return (friend.reactions || []).reduce((sum, r) => sum + (Number(r?.count) || 0), 0);
+}
 
 /**
  * Joins a freshly loaded batch into the saved leaderboard without double
@@ -101,11 +108,14 @@ function mergeFriendLists(base: FriendDossier[], incoming: FriendDossier[]): Fri
       byThread.set(key, friend);
       continue;
     }
+    const incomingReactions = friendReactionTotal(friend);
+    const existingReactions = friendReactionTotal(existing);
     const isRicher =
       friend.messagesScanned > existing.messagesScanned ||
       friend.totalReels > existing.totalReels ||
       (friend.messagesScanned === existing.messagesScanned &&
-        (Boolean(friend.hasOlder) !== Boolean(existing.hasOlder) ||
+        (incomingReactions > existingReactions ||
+          Boolean(friend.hasOlder) !== Boolean(existing.hasOlder) ||
           (!existing.oldestCursor && Boolean(friend.oldestCursor)) ||
           (Boolean(friend.scanComplete) && !existing.scanComplete) ||
           (friend.historyCursorVer === 2 && existing.historyCursorVer !== 2)));
@@ -120,9 +130,10 @@ function mergeFriendLists(base: FriendDossier[], incoming: FriendDossier[]): Fri
         oldestCursor: friend.oldestCursor || (keepOlderOnIncomplete ? existing.oldestCursor : null),
         hasOlder: friend.hasOlder || keepOlderOnIncomplete,
         scanComplete: Boolean(friend.scanComplete && !keepOlderOnIncomplete),
+        reactions: incomingReactions >= existingReactions ? friend.reactions : existing.reactions,
         aiAnalysis: existing.aiAnalysis ?? null,
       });
-    } else if (friend.historyCursorVer === 2 || existing.hasOlder) {
+    } else if (friend.historyCursorVer === 2 || existing.hasOlder || incomingReactions > existingReactions) {
       byThread.set(key, {
         ...existing,
         slideThreadId: friend.slideThreadId || existing.slideThreadId,
@@ -130,7 +141,10 @@ function mergeFriendLists(base: FriendDossier[], incoming: FriendDossier[]): Fri
         hasOlder: Boolean(existing.hasOlder || friend.hasOlder),
         scanComplete: Boolean(existing.scanComplete && !existing.hasOlder && !friend.hasOlder),
         historyCursorVer: friend.historyCursorVer || existing.historyCursorVer,
-        highlightDays: existing.highlightDays || friend.highlightDays,
+        reactions: incomingReactions > existingReactions ? friend.reactions : existing.reactions,
+        highlightDays: incomingReactions > existingReactions
+          ? (friend.highlightDays || existing.highlightDays)
+          : (existing.highlightDays || friend.highlightDays),
       });
     }
   }
@@ -179,6 +193,8 @@ export default function App() {
   const [isScanningFeed, setIsScanningFeed] = useState(false);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [isScanningComments, setIsScanningComments] = useState(false);
+  const [isFetchingFollows, setIsFetchingFollows] = useState(false);
+  const [followError, setFollowError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [sessionIssue, setSessionIssue] = useState<string | null>(null);
   const [accountsStartInLogin, setAccountsStartInLogin] = useState(false);
@@ -193,12 +209,15 @@ export default function App() {
   const scanAbortRef = useRef(false);
   const friendAbortRef = useRef(false);
   const autoScanRef = useRef('');
+  const followAutoTriedRef = useRef('');
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
   };
 
-  /** Checks the editable GitHub update file. Shows the popup when a newer build exists. */
+  const updateVersionRef = useRef(0);
+
+  /** Checks the GitHub update manifest. Shows the popup when a newer build exists. */
   const runUpdateCheck = async (manual = false) => {
     if (manual) {
       setIsCheckingUpdate(true);
@@ -207,8 +226,12 @@ export default function App() {
     try {
       const info = await checkForUpdate();
       if (info) {
+        const isNewerThanShown = info.versionCode > updateVersionRef.current;
+        updateVersionRef.current = info.versionCode;
         setUpdateInfo(info);
-        setUpdateDismissed(false);
+        if (manual || isNewerThanShown) {
+          setUpdateDismissed(false);
+        }
       } else if (manual) {
         setUpdateStatus(`You are on the latest version (v${APP_VERSION_NAME}).`);
       }
@@ -217,10 +240,11 @@ export default function App() {
     }
   };
 
-  // Update check: once at launch, again every 5 minutes, and when the app returns to the front.
+  // Update check: once at launch, again every 60 seconds, and when the app returns to the front.
   useEffect(() => {
+    (window as any).__rwCheckForUpdate = () => void runUpdateCheck(false);
     const first = setTimeout(() => void runUpdateCheck(false), 1200);
-    const timer = setInterval(() => void runUpdateCheck(false), 5 * 60 * 1000);
+    const timer = setInterval(() => void runUpdateCheck(false), 60 * 1000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void runUpdateCheck(false);
     };
@@ -229,6 +253,7 @@ export default function App() {
       clearTimeout(first);
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
+      delete (window as any).__rwCheckForUpdate;
     };
   }, []);
 
@@ -669,7 +694,35 @@ export default function App() {
     );
     if (isAndroidApp() && payload.sessionCookie) {
       autoScanRef.current = accountKey;
+      followAutoTriedRef.current = accountKey;
+      setFollowError(null);
       void scanReelsDeep(accountKey, payload.sessionCookie);
+      // Fetch followers/following in the background so the follow check works when logged in.
+      void (async () => {
+        try {
+          setIsFetchingFollows(true);
+          const res = await androidFetchFollowLists(payload.sessionCookie!, '');
+          if (res.followers.length === 0 && res.following.length === 0) {
+            if (res.error) setFollowError(res.error);
+            return;
+          }
+          const latest = (await loadAccountVault(accountKey)) || null;
+          if (!latest) return;
+          const updated: AccountVault = {
+            ...latest,
+            updatedAt: Date.now(),
+            followers: res.followers.length > 0 ? res.followers : (latest.followers || []),
+            following: res.following.length > 0 ? res.following : (latest.following || []),
+          };
+          await saveAccountVault(updated);
+          setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
+          if (res.error) setFollowError(res.error);
+        } catch (err: any) {
+          setFollowError(err?.message || 'Could not load follow lists.');
+        } finally {
+          setIsFetchingFollows(false);
+        }
+      })();
     }
   };
 
@@ -1097,12 +1150,79 @@ export default function App() {
     showToast('Exported local vault JSON');
   };
 
+  const handleFetchFollows = async () => {
+    if (!activeVault || isFetchingFollows) return;
+    if (!isAndroidApp()) {
+      const msg = 'Follow check from your live Instagram session requires the Android app.';
+      setFollowError(msg);
+      showToast(msg);
+      return;
+    }
+    const liveCookie = getAndroidSavedCookies();
+    const cookie = liveCookie || resolveActiveCookie(activeVault.accountKey);
+    if (liveCookie) {
+      saveSessionCookieForAccount(activeVault.accountKey, liveCookie);
+    }
+    if (!cookie) {
+      const msg = 'Your Instagram session expired. Sign in again to check follows.';
+      setFollowError(msg);
+      setSessionIssue(msg);
+      return;
+    }
+    setFollowError(null);
+    setIsFetchingFollows(true);
+    try {
+      const res = await androidFetchFollowLists(cookie, '');
+      const latest = (await loadAccountVault(activeVault.accountKey)) || activeVault;
+      const nextFollowers = res.followers.length > 0 ? res.followers : (latest.followers || []);
+      const nextFollowing = res.following.length > 0 ? res.following : (latest.following || []);
+      if (res.followers.length > 0 || res.following.length > 0) {
+        const updated: AccountVault = {
+          ...latest,
+          updatedAt: Date.now(),
+          followers: nextFollowers,
+          following: nextFollowing,
+        };
+        await saveAccountVault(updated);
+        setActiveVault((prev) => (prev && prev.accountKey === updated.accountKey ? updated : prev));
+        setVaults(await listSavedVaults());
+      }
+      if (res.followers.length === 0 || res.following.length === 0) {
+        const msg = res.error || 'Could not load both followers and following lists. Sign in again and retry.';
+        setFollowError(msg);
+        showToast(msg);
+      } else {
+        setFollowError(null);
+        showToast(`Follow check loaded: ${res.followers.length} followers, ${res.following.length} following`);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Could not load follow lists.';
+      setFollowError(msg);
+      showToast(msg);
+    } finally {
+      setIsFetchingFollows(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'follow') return;
+    if (!activeVault || !isAndroidApp() || activeVault.source !== 'live_session') return;
+    if (isFetchingFollows) return;
+    const hasBoth =
+      (activeVault.followers?.length || 0) > 0 && (activeVault.following?.length || 0) > 0;
+    if (hasBoth) return;
+    if (followAutoTriedRef.current === activeVault.accountKey) return;
+    followAutoTriedRef.current = activeVault.accountKey;
+    void handleFetchFollows();
+  }, [activeTab, activeVault?.accountKey]);
+
   const navItems: Array<{ id: AppTab; label: string; icon: typeof Trophy }> = [
     { id: 'leaderboard', label: 'Leaderboard', icon: Trophy },
     { id: 'play', label: 'Play', icon: Gamepad2 },
     { id: 'dossier', label: 'Dossier', icon: BarChart3 },
     { id: 'ghost', label: 'Ghost Radar', icon: Eye },
     { id: 'feed', label: 'Feed Check', icon: Rss },
+    { id: 'follow', label: 'Follow Check', icon: Users },
     { id: 'story', label: 'Story Card', icon: ImageIcon },
   ];
 
@@ -1351,6 +1471,16 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'follow' && (
+                <FollowCheckView
+                  followers={activeVault.followers || []}
+                  following={activeVault.following || []}
+                  isRefreshing={isFetchingFollows}
+                  error={followError}
+                  onRefresh={handleFetchFollows}
+                />
+              )}
+
               {activeTab === 'story' && (
                 <StoryExporterView
                   friends={friends}
@@ -1369,7 +1499,7 @@ export default function App() {
         <nav
           aria-label="Mobile navigation"
           data-tour="tabs"
-          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 py-1.5 grid grid-cols-6 gap-0.5"
+          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 py-1.5 grid grid-cols-7 gap-0.5"
         >
           {navItems.map((item) => {
             const Icon = item.icon;

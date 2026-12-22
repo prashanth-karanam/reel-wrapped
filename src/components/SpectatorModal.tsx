@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, Volume2, VolumeX, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, Film, Loader2, Volume2, VolumeX, X } from 'lucide-react';
 import type { FriendDossier } from '../types/reel';
+import { androidResolveReelVideo, isAndroidApp } from '../lib/androidBridge';
 
 interface SpectatorModalProps {
   friend: FriendDossier | null;
@@ -8,18 +9,59 @@ interface SpectatorModalProps {
   onClose: () => void;
 }
 
+function extractShortcode(url?: string, fallback?: string): string {
+  if (fallback) return fallback;
+  const m = String(url || '').match(/instagram\.com\/(?:[^/?#]+\/)?(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i);
+  return m ? m[1] : '';
+}
+
 export function SpectatorModal({ friend, initialIndex, onClose }: SpectatorModalProps) {
   const reels = friend ? friend.ghostMessages.filter((m) => m.isReel) : [];
   const [index, setIndex] = useState(initialIndex);
   const [muted, setMuted] = useState(true);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [resolvedVideo, setResolvedVideo] = useState<{ videoUrl: string; directUrl: string } | null>(null);
+  const [useDirectFallback, setUseDirectFallback] = useState(false);
+  const [isResolvingVideo, setIsResolvingVideo] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const isOpen = Boolean(friend);
+  const safeIdx = reels.length > 0 ? ((index % reels.length) + reels.length) % reels.length : 0;
+  const activeItem = reels[safeIdx];
+  const activeShortcode = activeItem ? extractShortcode(activeItem.reelUrl || activeItem.textOrUrl, activeItem.shortcode) : '';
 
   useEffect(() => {
     setIndex(initialIndex);
     setVideoFailed(false);
+    setResolvedVideo(null);
+    setUseDirectFallback(false);
     setCopiedLink(false);
-  }, [friend?.id, initialIndex]);
+  }, [isOpen, friend?.id, initialIndex]);
+
+  useEffect(() => {
+    if (!friend || !activeItem) return;
+    setVideoFailed(false);
+    setResolvedVideo(null);
+    setUseDirectFallback(false);
+
+    if (activeItem.videoUrl || !isAndroidApp() || !activeShortcode) {
+      setIsResolvingVideo(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsResolvingVideo(true);
+    void androidResolveReelVideo(activeShortcode)
+      .then((res) => {
+        if (!cancelled && res) setResolvedVideo(res);
+      })
+      .finally(() => {
+        if (!cancelled) setIsResolvingVideo(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, friend?.id, activeItem?.id, activeShortcode]);
 
   useEffect(() => {
     if (!friend) return;
@@ -38,9 +80,47 @@ export function SpectatorModal({ friend, initialIndex, onClose }: SpectatorModal
     return () => window.removeEventListener('keydown', onKey);
   }, [friend, reels.length, onClose]);
 
-  if (!friend || reels.length === 0) return null;
+  if (!friend || reels.length === 0 || !activeItem) return null;
 
-  const item = reels[index % reels.length];
+  const item = activeItem;
+  const playableSrc = useDirectFallback
+    ? resolvedVideo?.directUrl || ''
+    : item.videoUrl || resolvedVideo?.videoUrl || '';
+
+  const handleVideoError = () => {
+    if (!useDirectFallback && resolvedVideo?.directUrl) {
+      setUseDirectFallback(true);
+      return;
+    }
+    if (item.videoUrl && !resolvedVideo && isAndroidApp() && activeShortcode && !isResolvingVideo) {
+      setIsResolvingVideo(true);
+      void androidResolveReelVideo(activeShortcode)
+        .then((res) => {
+          if (res) {
+            setResolvedVideo(res);
+            setUseDirectFallback(false);
+          } else {
+            setVideoFailed(true);
+          }
+        })
+        .finally(() => setIsResolvingVideo(false));
+      return;
+    }
+    setVideoFailed(true);
+  };
+
+  const openExternal = (url: string) => {
+    const bridge = (window as any)?.AndroidReelWrapped;
+    if (bridge?.openExternalUrl) {
+      try {
+        bridge.openExternalUrl(url);
+        return;
+      } catch {
+        // fall through
+      }
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   const handleCopyLink = async () => {
     if (!item.reelUrl) return;
@@ -66,7 +146,7 @@ export function SpectatorModal({ friend, initialIndex, onClose }: SpectatorModal
           <div className="min-w-0">
             <div className="text-xs font-semibold truncate">{friend.name}</div>
             <div className="text-[11px] font-mono text-slate-400">
-              Reel {(index % reels.length) + 1} of {reels.length} · {item.time}
+              Reel {safeIdx + 1} of {reels.length} · {item.time}
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -81,7 +161,7 @@ export function SpectatorModal({ friend, initialIndex, onClose }: SpectatorModal
                 {copiedLink ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
               </button>
             )}
-            {item.videoUrl && !videoFailed && (
+            {playableSrc && !videoFailed && (
               <button
                 type="button"
                 onClick={() => setMuted((m) => !m)}
@@ -104,17 +184,24 @@ export function SpectatorModal({ friend, initialIndex, onClose }: SpectatorModal
 
         {/* 9:16 Viewport */}
         <div className="relative aspect-[9/14] bg-slate-950 flex items-center justify-center p-6">
-          {item.videoUrl && !videoFailed ? (
+          {playableSrc && !videoFailed ? (
             <video
-              key={item.id}
-              src={item.videoUrl}
+              key={`${item.id}-${playableSrc}`}
+              src={playableSrc}
               controls
               autoPlay
+              loop
               playsInline
               muted={muted}
-              onError={() => setVideoFailed(true)}
+              onError={handleVideoError}
               className="w-full h-full object-cover rounded-2xl"
             />
+          ) : isResolvingVideo ? (
+            <div className="w-full h-full rounded-2xl border border-slate-800 bg-slate-900/70 p-6 flex flex-col items-center justify-center gap-3 text-white text-center">
+              <Loader2 className="w-8 h-8 text-rose-400 animate-spin" />
+              <div className="text-xs font-semibold text-slate-200">Loading Reel video...</div>
+              <div className="text-[11px] text-slate-400">{item.creator || activeShortcode}</div>
+            </div>
           ) : (
             <div className="w-full h-full rounded-2xl border border-slate-800 bg-slate-900/70 p-6 flex flex-col justify-between text-white">
               <div className="flex items-center justify-between text-xs font-mono text-slate-400">
@@ -130,26 +217,27 @@ export function SpectatorModal({ friend, initialIndex, onClose }: SpectatorModal
                   <div className="text-sm font-mono font-bold text-rose-400">
                     {item.creator || 'Instagram Reel'}
                   </div>
-                  <p className="text-sm text-slate-200 leading-relaxed">
+                  <p className="text-sm text-slate-200 leading-relaxed line-clamp-5">
                     {item.caption || item.textOrUrl}
                   </p>
                 </div>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Direct video streams require an active Instagram session with media access. Archived JSON exports store full reel URLs and metadata locally.
+                  {isAndroidApp()
+                    ? 'Could not load the direct MP4 stream for this reel. You can still open it on Instagram below.'
+                    : 'Direct video streams require an active Instagram session in the Android app. Archived exports store reel URLs and metadata locally.'}
                 </p>
               </div>
 
               <div className="space-y-2">
                 {item.reelUrl && (
-                  <a
-                    href={item.reelUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full py-2.5 px-4 rounded-xl bg-white text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 transition-colors"
+                  <button
+                    type="button"
+                    onClick={() => openExternal(item.reelUrl!)}
+                    className="w-full py-2.5 px-4 rounded-xl bg-white text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 hover:bg-slate-100 transition-colors cursor-pointer"
                   >
                     <span>Open Original Reel on Instagram</span>
                     <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  </button>
                 )}
               </div>
             </div>

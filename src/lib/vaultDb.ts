@@ -159,6 +159,13 @@ export async function saveThreadArchive(archive: CachedThreadArchive): Promise<v
   }
 }
 
+function legacyReactionCount(item: any): number {
+  const r = item?.reactions;
+  if (!r) return 0;
+  if (Array.isArray(r)) return r.length;
+  return (Array.isArray(r.emojis) ? r.emojis.length : 0) + (Array.isArray(r.likes) ? r.likes.length : 0);
+}
+
 /** Merges and deduplicates converted direct items newest-first without double-counting. */
 export function mergeLegacyItems(existing: any[], incoming: any[]): any[] {
   const byKey = new Map<string, any>();
@@ -179,6 +186,8 @@ export function mergeLegacyItems(existing: any[], incoming: any[]): any[] {
     const prev = byKey.get(k);
     if (!prev || (!prev.user_id && item.user_id)) {
       byKey.set(k, item);
+    } else if (legacyReactionCount(item) > legacyReactionCount(prev)) {
+      byKey.set(k, { ...prev, reactions: item.reactions });
     }
   }
   return Array.from(byKey.values()).sort(

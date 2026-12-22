@@ -122,10 +122,36 @@ function classifyArchetype(friendName, friendRatio, nightScore, streak, isGroup)
 
 // src/lib/mojibake.ts
 var utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+function decodeIgMojibake(input) {
+  if (typeof input !== "string" || !input) return "";
+  let hasHighByte = false;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code > 255) return input;
+    if (code >= 128) hasHighByte = true;
+  }
+  if (!hasHighByte) return input;
+  try {
+    const bytes = new Uint8Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      bytes[i] = input.charCodeAt(i);
+    }
+    return utf8Decoder.decode(bytes);
+  } catch {
+    return input;
+  }
+}
 function extractReelShortcode(urlOrText) {
   if (!urlOrText) return "";
   const match = urlOrText.match(/\/(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/);
   return match ? match[1] : "";
+}
+
+// src/lib/htmlExportParser.ts
+function normalizeEmoji(input) {
+  const e = String(input || "").trim();
+  if (!e) return "";
+  return e === "\u2764" ? "\u2764\uFE0F" : e;
 }
 
 // src/lib/highlights.ts
@@ -145,6 +171,25 @@ function createEmptyDayBucket() {
 
 // src/lib/directInboxParser.ts
 var MAX_REACTION_WINDOW_SECONDS = 7 * 24 * 60 * 60;
+function extractItemReactions(item) {
+  const out = [];
+  const raw = item?.reactions;
+  if (!raw) return out;
+  const emojiEntries = Array.isArray(raw) ? raw : Array.isArray(raw.emojis) ? raw.emojis : [];
+  for (const e of emojiEntries) {
+    const rawEmoji = e?.emoji ?? e?.reaction ?? e?.reaction_unicode ?? e?.emoji_char ?? "";
+    const emoji = normalizeEmoji(decodeIgMojibake(String(rawEmoji || "").trim()));
+    if (!emoji) continue;
+    const tsMs = parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? e?.timestamp_ms ?? 0);
+    out.push({ emoji, tsMs });
+  }
+  const likes = !Array.isArray(raw) && Array.isArray(raw.likes) ? raw.likes : [];
+  for (const like of likes) {
+    const tsMs = parseTimestampMs(like?.timestamp ?? like?.reaction_timestamp ?? like?.timestamp_ms ?? 0);
+    out.push({ emoji: "\u2764\uFE0F", tsMs });
+  }
+  return out;
+}
 function toLocalDateKey2(tsMs) {
   const d = new Date(tsMs);
   const month = String(d.getMonth() + 1).padStart(2, "0");
@@ -179,7 +224,7 @@ function extractDirectItemData(item) {
   );
   const reelUrl = shortcode ? `https://www.instagram.com/reel/${shortcode}/` : String(xmaRaw?.target_url || "");
   const rawVideoUrl = String(
-    clipMedia?.video_versions?.[0]?.url || item.visual_media?.media?.video_versions?.[0]?.url || ""
+    clipMedia?.video_versions?.[0]?.url || clipMedia?.video_url || xmaRaw?.video_url || xmaRaw?.playable_url || item.visual_media?.media?.video_versions?.[0]?.url || ""
   );
   const videoUrl = rawVideoUrl ? `/api/ig/media-proxy?url=${encodeURIComponent(rawVideoUrl)}` : void 0;
   const likeCount = Number(clipMedia?.like_count ?? xmaRaw?.preview_media?.like_count ?? 0);
@@ -274,27 +319,14 @@ async function buildFriendsFromDirectInbox(inboxJson, dsUserIdFallback, maxPages
       const dt = tsMs > 0 ? new Date(tsMs) : /* @__PURE__ */ new Date();
       const timeStr = dt.toTimeString().slice(0, 5);
       if (tsMs > 0) turns.push({ isMe, timestampMs: tsMs });
-      const emojis = item.reactions?.emojis || [];
-      for (const e of emojis) {
-        if (!e.emoji) continue;
-        reactionMap[e.emoji] = (reactionMap[e.emoji] || 0) + 1;
-        const rTs = parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? 0) || tsMs;
+      const itemReactions = extractItemReactions(item);
+      for (const r of itemReactions) {
+        reactionMap[r.emoji] = (reactionMap[r.emoji] || 0) + 1;
+        const rTs = r.tsMs || tsMs;
         if (rTs > 0) {
           const rb = dayBucket(toLocalDateKey2(rTs));
-          rb.emojis[e.emoji] = (rb.emojis[e.emoji] || 0) + 1;
+          rb.emojis[r.emoji] = (rb.emojis[r.emoji] || 0) + 1;
           rb.reactions += 1;
-        }
-      }
-      const likes = item.reactions?.likes || [];
-      if (likes.length > 0) {
-        reactionMap["\u2764\uFE0F"] = (reactionMap["\u2764\uFE0F"] || 0) + likes.length;
-        for (const like of likes) {
-          const lTs = parseTimestampMs(like?.timestamp ?? like?.reaction_timestamp ?? 0) || tsMs;
-          if (lTs > 0) {
-            const lb = dayBucket(toLocalDateKey2(lTs));
-            lb.emojis["\u2764\uFE0F"] = (lb.emojis["\u2764\uFE0F"] || 0) + 1;
-            lb.reactions += 1;
-          }
         }
       }
       const extracted = extractDirectItemData(item);
@@ -393,16 +425,10 @@ async function buildFriendsFromDirectInbox(inboxJson, dsUserIdFallback, maxPages
           break;
         }
         if (cur.isMe) {
-          const reactions = [
-            ...(cur.item.reactions?.emojis || []).map((e) => ({
-              emoji: String(e?.emoji || ""),
-              ts: parseTimestampMs(e?.timestamp ?? e?.reaction_timestamp ?? 0)
-            })),
-            ...(cur.item.reactions?.likes || []).map((l) => ({
-              emoji: "\u2764\uFE0F",
-              ts: parseTimestampMs(l?.timestamp ?? l?.reaction_timestamp ?? 0)
-            }))
-          ];
+          const reactions = extractItemReactions(cur.item).map((r) => ({
+            emoji: r.emoji,
+            ts: r.tsMs
+          }));
           for (const r of reactions) {
             if (!r.ts) continue;
             const seconds = (r.ts - cur.tsMs) / 1e3;
