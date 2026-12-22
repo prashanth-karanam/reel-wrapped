@@ -24,7 +24,6 @@ import type {
   SortField,
 } from './types/reel';
 import { filterAndSortFriends } from './lib/filter';
-import { mergeFollowUsers } from './lib/followCheck';
 import { parseInstagramExportFiles } from './lib/instagramParser';
 import { extractFollowListsFromUnzipped, extractInstagramJsonFromUnzipped, unzipArchive } from './lib/zipParser';
 import { aggregateGlobalStats, computeNightScore, computeRatio } from './lib/telemetry';
@@ -75,6 +74,7 @@ import { friendNeedsDeepScan } from './lib/directInboxParser';
 import {
   androidScanFriendDeep,
   androidFetchFollowLists,
+  type FollowListsFetchResult,
   androidScanSession,
   androidScanThread,
   getAndroidSavedCookies,
@@ -700,7 +700,7 @@ export default function App() {
   /**
    * Fetches followers/following from the signed-in session. Saves the first
    * pages as soon as they arrive so Follow Check has data right after login,
-   * then keeps paging politely and replaces the lists when complete.
+   * replacing stale vault lists with this scan's clean results.
    */
   const syncFollowLists = async (
     accountKey: string,
@@ -710,33 +710,29 @@ export default function App() {
       mode?: 'auto' | 'interactive';
       onFirstData?: () => void;
     } = {}
-  ): Promise<{ followers: FollowUser[]; following: FollowUser[]; complete?: boolean; error?: string }> => {
+  ): Promise<FollowListsFetchResult> => {
     let persistChain: Promise<void> = Promise.resolve();
     let firstDataSent = false;
-    const apply = (followers: FollowUser[], following: FollowUser[], replace: boolean) => {
+    const apply = (
+      followers: FollowUser[],
+      following: FollowUser[],
+      meta?: AccountVault['followCheckMeta']
+    ) => {
       persistChain = persistChain
         .then(async () => {
-          if (followers.length === 0 && following.length === 0) return;
+          if (followers.length === 0 && following.length === 0 && !meta) return;
           const latest = (await loadAccountVault(accountKey)) || null;
           if (!latest) return;
-          const nextFollowers = replace
-            ? followers
-            : mergeFollowUsers(latest.followers || [], followers);
-          const nextFollowing = replace
-            ? following
-            : mergeFollowUsers(latest.following || [], following);
-          if (
-            !replace &&
-            nextFollowers.length === (latest.followers || []).length &&
-            nextFollowing.length === (latest.following || []).length
-          ) {
-            return;
-          }
+          const nextFollowers = followers.length > 0 ? followers : (latest.followers || []);
+          const nextFollowing = following.length > 0 ? following : (latest.following || []);
           const updated: AccountVault = {
             ...latest,
             updatedAt: Date.now(),
             followers: nextFollowers,
             following: nextFollowing,
+            followCheckMeta: meta
+              ? { ...(latest.followCheckMeta || {}), ...meta, updatedAt: Date.now() }
+              : latest.followCheckMeta,
           };
           await saveAccountVault(updated);
           setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
@@ -749,7 +745,12 @@ export default function App() {
       '',
       (partial) => {
         if (partial.followers.length === 0 && partial.following.length === 0) return;
-        apply(partial.followers, partial.following, false);
+        apply(partial.followers, partial.following, {
+          followersComplete: partial.followersComplete,
+          followingComplete: partial.followingComplete,
+          expectedFollowers: partial.expectedFollowers,
+          expectedFollowing: partial.expectedFollowing,
+        });
         if (!firstDataSent && partial.followers.length > 0 && partial.following.length > 0) {
           firstDataSent = true;
           opts.onFirstData?.();
@@ -762,8 +763,14 @@ export default function App() {
 
     const gotAny = res.followers.length > 0 || res.following.length > 0;
     if (gotAny) {
-      const replace = Boolean(res.complete) && res.followers.length > 0 && res.following.length > 0;
-      apply(res.followers, res.following, replace);
+      apply(res.followers, res.following, {
+        followersComplete:
+          typeof res.followersComplete === 'boolean' ? res.followersComplete : res.complete,
+        followingComplete:
+          typeof res.followingComplete === 'boolean' ? res.followingComplete : res.complete,
+        expectedFollowers: res.expectedFollowers,
+        expectedFollowing: res.expectedFollowing,
+      });
       await persistChain;
     }
     return res;
@@ -1585,6 +1592,7 @@ export default function App() {
                 <FollowCheckView
                   followers={activeVault.followers || []}
                   following={activeVault.following || []}
+                  meta={activeVault.followCheckMeta}
                   isRefreshing={isFetchingFollows}
                   error={followError}
                   onRefresh={() => void handleFetchFollows('auto')}

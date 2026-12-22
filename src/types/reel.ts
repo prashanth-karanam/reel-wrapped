@@ -300,6 +300,14 @@ export interface AccountVault {
   followers?: FollowUser[];
   /** Following list fetched from Instagram when logged in (for follow check). */
   following?: FollowUser[];
+  /** Completeness and expected counts for the cached follow check lists. */
+  followCheckMeta?: {
+    followersComplete?: boolean;
+    followingComplete?: boolean;
+    expectedFollowers?: number;
+    expectedFollowing?: number;
+    updatedAt?: number;
+  } | null;
 }
 
 export interface FollowUser {

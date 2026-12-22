@@ -2528,8 +2528,12 @@ public class MainActivity extends Activity {
     private boolean followAutoScroll = true;
     private volatile String followPhase = "followers";
     private volatile String followUsername = "";
+    private volatile String followViewerPk = "";
+    private volatile boolean followTransitioning = false;
     private volatile boolean followFollowersComplete = false;
     private volatile boolean followFollowingComplete = false;
+    private volatile int followExpectedFollowers = 0;
+    private volatile int followExpectedFollowing = 0;
     private volatile boolean followRateLimited = false;
     private volatile String followRateMessage = "";
     private final Map<String, JSONObject> followFollowersMap = new LinkedHashMap<>();
@@ -2629,6 +2633,10 @@ public class MainActivity extends Activity {
             obj.put("followers", mapValuesToArray(followFollowersMap));
             obj.put("following", mapValuesToArray(followFollowingMap));
             obj.put("complete", followFollowersComplete && followFollowingComplete);
+            obj.put("followersComplete", followFollowersComplete);
+            obj.put("followingComplete", followFollowingComplete);
+            if (followExpectedFollowers > 0) obj.put("expectedFollowers", followExpectedFollowers);
+            if (followExpectedFollowing > 0) obj.put("expectedFollowing", followExpectedFollowing);
             String js = "window.__onFollowProgress && window.__onFollowProgress("
                     + JSONObject.quote(obj.toString()) + ");";
             mainWebView.post(() -> mainWebView.evaluateJavascript(js, null));
@@ -2647,7 +2655,9 @@ public class MainActivity extends Activity {
             synchronized (followFollowingMap) {
                 gc = followFollowingMap.size();
             }
-            String base = fc + " followers · " + gc + " following";
+            String fText = followExpectedFollowers > 0 ? fc + "/" + followExpectedFollowers : String.valueOf(fc);
+            String gText = followExpectedFollowing > 0 ? gc + "/" + followExpectedFollowing : String.valueOf(gc);
+            String base = fText + " followers · " + gText + " following";
             if (note != null && !note.isEmpty()) {
                 followStatusView.setText(base + " — " + note);
             } else {
@@ -2667,6 +2677,10 @@ public class MainActivity extends Activity {
             obj.put("following", mapValuesToArray(followFollowingMap));
             boolean hasAny = !followFollowersMap.isEmpty() || !followFollowingMap.isEmpty();
             obj.put("complete", followFollowersComplete && followFollowingComplete && !followRateLimited);
+            obj.put("followersComplete", followFollowersComplete && !followRateLimited);
+            obj.put("followingComplete", followFollowingComplete && !followRateLimited);
+            if (followExpectedFollowers > 0) obj.put("expectedFollowers", followExpectedFollowers);
+            if (followExpectedFollowing > 0) obj.put("expectedFollowing", followExpectedFollowing);
             if (message != null && !message.isEmpty()) {
                 obj.put("message", message);
                 if (hasAny && "ok".equals(status)) obj.put("error", message);
@@ -2681,6 +2695,7 @@ public class MainActivity extends Activity {
         if (view == null || followScanFinished) return;
         String init = "window.__rwFollowPhase = " + JSONObject.quote(followPhase)
                 + "; window.__rwFollowUsername = " + JSONObject.quote(followUsername)
+                + "; window.__rwFollowPk = " + JSONObject.quote(followViewerPk)
                 + "; window.__rwFollowAutoScroll = " + (followAutoScroll ? "true" : "false")
                 + ";\n" + FOLLOW_PAGE_HOOK_JS + "\n" + FOLLOW_PAGE_COLLECTOR_JS;
         view.evaluateJavascript(init, null);
@@ -2695,11 +2710,20 @@ public class MainActivity extends Activity {
         if (cleanUser.isEmpty() && graphqlViewerName != null) {
             cleanUser = graphqlViewerName.replace("@", "").trim();
         }
+        String cookies = readInstagramCookies();
+        String resolvedPk = (viewerPk != null && !viewerPk.trim().isEmpty())
+                ? viewerPk.trim()
+                : extractCookieValue(cookies, "ds_user_id");
+        if (resolvedPk == null) resolvedPk = "";
         followUsername = cleanUser;
+        followViewerPk = resolvedPk;
         followPhase = cleanUser.isEmpty() ? "resolve_user" : "followers";
+        followTransitioning = false;
         followAutoScroll = true;
         followFollowersComplete = false;
         followFollowingComplete = false;
+        followExpectedFollowers = 0;
+        followExpectedFollowing = 0;
         followRateLimited = false;
         followRateMessage = "";
         synchronized (followFollowersMap) {
@@ -2841,10 +2865,12 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 if (settled.get() || followScanFinished || followWebView != webView) return;
-                webView.evaluateJavascript(
-                        "window.__rwFollowPoll && window.__rwFollowPoll();",
-                        null
-                );
+                if (!followTransitioning) {
+                    webView.evaluateJavascript(
+                            "window.__rwFollowPoll && window.__rwFollowPoll();",
+                            null
+                    );
+                }
                 handler.postDelayed(this, 1300L);
             }
         };
@@ -2854,6 +2880,21 @@ public class MainActivity extends Activity {
             public void addUsers(String kind, String usersJson) {
                 if (settled.get() || followScanFinished) return;
                 mergeFollowUsersBatch(kind, usersJson);
+            }
+
+            @JavascriptInterface
+            public void setExpectedCounts(int followersCount, int followingCount) {
+                if (settled.get() || followScanFinished) return;
+                boolean changed = false;
+                if (followersCount > 0 && followExpectedFollowers <= 0) {
+                    followExpectedFollowers = followersCount;
+                    changed = true;
+                }
+                if (followingCount > 0 && followExpectedFollowing <= 0) {
+                    followExpectedFollowing = followingCount;
+                    changed = true;
+                }
+                if (changed) updateFollowDialogStatus(null);
             }
 
             @JavascriptInterface
@@ -2900,6 +2941,7 @@ public class MainActivity extends Activity {
                         }
                         if (!"following".equals(followPhase)) {
                             followPhase = "following";
+                            followTransitioning = true;
                             updateFollowDialogStatus("Switching to Following...");
                             handler.postDelayed(() -> {
                                 if (settled.get() || followScanFinished || followWebView != webView) return;
@@ -3004,6 +3046,7 @@ public class MainActivity extends Activity {
                 if (settled.get() || followScanFinished || followWebView != webView) return;
                 String hookInit = "window.__rwFollowPhase = " + JSONObject.quote(followPhase)
                         + "; window.__rwFollowUsername = " + JSONObject.quote(followUsername)
+                        + "; window.__rwFollowPk = " + JSONObject.quote(followViewerPk)
                         + ";\n" + FOLLOW_PAGE_HOOK_JS;
                 view.evaluateJavascript(hookInit, null);
             }
@@ -3011,6 +3054,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (settled.get() || followScanFinished || followWebView != webView) return;
+                followTransitioning = false;
                 if (url != null && url.contains("/accounts/login")) {
                     settled.set(true);
                     followScanFinished = true;
@@ -3056,18 +3100,15 @@ public class MainActivity extends Activity {
               window.__rwFollowNet = {
                 followersHasMore: null,
                 followingHasMore: null,
+                followersNextMaxId: '',
+                followingNextMaxId: '',
+                followersCount: 0,
+                followingCount: 0,
+                expectedFollowers: 0,
+                expectedFollowing: 0,
                 rateLimited: false,
                 rateMsg: ''
               };
-              function guessKind(url, keyHint){
-                var u = String(url || '').toLowerCase();
-                var k = String(keyHint || '').toLowerCase();
-                if (k.indexOf('follower') >= 0 || k.indexOf('edge_followed_by') >= 0 || u.indexOf('/followers') >= 0) return 'followers';
-                if (k.indexOf('following') >= 0 || k.indexOf('edge_follow') >= 0 || u.indexOf('/following') >= 0) return 'following';
-                if (window.location.pathname.indexOf('/followers') >= 0) return 'followers';
-                if (window.location.pathname.indexOf('/following') >= 0) return 'following';
-                return window.__rwFollowPhase === 'following' ? 'following' : 'followers';
-              }
               function mapUser(u){
                 if (!u || typeof u !== 'object') return null;
                 var username = String(u.username || '').replace(/^@/, '').trim();
@@ -3088,11 +3129,34 @@ public class MainActivity extends Activity {
                   var u = mapUser(node);
                   if (u) mapped.push(u);
                 }
-                if (mapped.length > 0 && window.RWFollow && window.RWFollow.addUsers) {
-                  try { window.RWFollow.addUsers(kind, JSON.stringify(mapped)); } catch (e) {}
+                if (mapped.length > 0) {
+                  if (kind === 'following') window.__rwFollowNet.followingCount += mapped.length;
+                  else window.__rwFollowNet.followersCount += mapped.length;
+                  if (window.RWFollow && window.RWFollow.addUsers) {
+                    try { window.RWFollow.addUsers(kind, JSON.stringify(mapped)); } catch (e) {}
+                  }
                 }
               }
-              function inspectResponse(url, status, text){
+              function reportExpected(fc, gc){
+                var net = window.__rwFollowNet;
+                if (fc > 0 && !net.expectedFollowers) net.expectedFollowers = fc;
+                if (gc > 0 && !net.expectedFollowing) net.expectedFollowing = gc;
+                if ((fc > 0 || gc > 0) && window.RWFollow && window.RWFollow.setExpectedCounts) {
+                  try { window.RWFollow.setExpectedCounts(net.expectedFollowers, net.expectedFollowing); } catch (e) {}
+                }
+              }
+              function extractFriendlyName(body){
+                if (!body) return '';
+                if (typeof body === 'string') {
+                  var m = body.match(/(?:^|&)fb_api_req_friendly_name=([^&]+)/);
+                  return m ? decodeURIComponent(m[1]) : '';
+                }
+                if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+                  return String(body.get('fb_api_req_friendly_name') || '');
+                }
+                return '';
+              }
+              function inspectResponse(url, status, text, friendlyName){
                 var u = String(url || '');
                 if (u.indexOf('/friendships/') < 0 && u.indexOf('/graphql') < 0) return;
                 if (status === 429) {
@@ -3108,14 +3172,36 @@ public class MainActivity extends Activity {
                 var json = null;
                 try { json = JSON.parse(text); } catch (e) { return; }
                 if (!json || typeof json !== 'object') return;
-                if (u.indexOf('/friendships/') >= 0 && Array.isArray(json.users)) {
-                  var kind = guessKind(u, '');
+
+                // Exact REST friendships endpoint: /api/v1/friendships/<pk>/(followers|following)/
+                var restMatch = u.match(/\\/api\\/v1\\/friendships\\/(\\d+)\\/(followers|following)(?:\\/|\\?|$)/i);
+                if (restMatch && Array.isArray(json.users)) {
+                  var reqPk = restMatch[1];
+                  var viewerPk = String(window.__rwFollowPk || '').trim();
+                  if (viewerPk && reqPk && reqPk !== viewerPk) return;
+                  var kind = restMatch[2].toLowerCase();
                   pushUsers(kind, json.users);
-                  var more = Boolean(json.next_max_id) && json.big_list !== false && json.users.length > 0;
-                  if (kind === 'followers') window.__rwFollowNet.followersHasMore = more;
-                  else window.__rwFollowNet.followingHasMore = more;
+                  var nextId = json.next_max_id ? String(json.next_max_id) : '';
+                  var more = Boolean(nextId) && json.big_list !== false && json.users.length > 0;
+                  if (kind === 'followers') {
+                    window.__rwFollowNet.followersHasMore = more;
+                    window.__rwFollowNet.followersNextMaxId = more ? nextId : '';
+                  } else {
+                    window.__rwFollowNet.followingHasMore = more;
+                    window.__rwFollowNet.followingNextMaxId = more ? nextId : '';
+                  }
                   return;
                 }
+                if (u.indexOf('/graphql') < 0) return;
+
+                var fn = String(friendlyName || '').toLowerCase();
+                if (fn && (fn.indexOf('suggest') >= 0 || fn.indexOf('chaining') >= 0 || fn.indexOf('mutual') >= 0 || fn.indexOf('discover') >= 0)) {
+                  return;
+                }
+                var reqKind = '';
+                if (fn.indexOf('follower') >= 0) reqKind = 'followers';
+                else if (fn.indexOf('following') >= 0) reqKind = 'following';
+
                 var stack = [{ obj: json, hint: '' }];
                 var steps = 0;
                 while (stack.length > 0 && steps < 3000) {
@@ -3129,21 +3215,36 @@ public class MainActivity extends Activity {
                     }
                     continue;
                   }
+                  if (typeof o.follower_count === 'number' || typeof o.following_count === 'number') {
+                    var uname = String(o.username || '').toLowerCase();
+                    var vname = String(window.__rwFollowUsername || '').replace(/^@/, '').toLowerCase();
+                    var vpk = String(window.__rwFollowPk || '').trim();
+                    var opk = String(o.pk || o.id || '');
+                    if ((vname && uname === vname) || (vpk && opk === vpk)) {
+                      reportExpected(Number(o.follower_count || 0), Number(o.following_count || 0));
+                    }
+                  }
                   for (var k in o) {
                     if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
                     var lk = k.toLowerCase();
-                    if (lk.indexOf('suggest') >= 0 || lk.indexOf('chaining') >= 0 || lk.indexOf('discover') >= 0 || lk.indexOf('ayml') >= 0) continue;
+                    if (lk.indexOf('suggest') >= 0 || lk.indexOf('chaining') >= 0 || lk.indexOf('discover') >= 0 || lk.indexOf('ayml') >= 0 || lk.indexOf('mutual') >= 0) continue;
                     var v = o[k];
                     if (!v || typeof v !== 'object') continue;
                     var nextHint = cur.hint;
-                    if (lk.indexOf('follower') >= 0 || lk === 'edge_followed_by') nextHint = 'followers';
-                    else if (lk.indexOf('following') >= 0 || lk === 'edge_follow') nextHint = 'following';
+                    if (lk === 'edge_followed_by' || lk === 'xdt_api__v1__friendships__followers' || lk === 'xdt_api__v1__friendships__followers_v2' || lk === 'followers') {
+                      nextHint = 'followers';
+                    } else if (lk === 'edge_follow' || lk === 'xdt_api__v1__friendships__following' || lk === 'xdt_api__v1__friendships__following_v2' || lk === 'following') {
+                      nextHint = 'following';
+                    } else if (reqKind && (lk.indexOf('friendships') >= 0)) {
+                      nextHint = reqKind;
+                    }
                     if (k === 'edges' && Array.isArray(v) && nextHint) {
                       pushUsers(nextHint, v);
-                    } else if (k === 'users' && Array.isArray(v) && nextHint) {
-                      pushUsers(nextHint, v);
-                    } else if (k === 'page_info' && v && typeof v.has_next_page === 'boolean' && nextHint) {
-                      if (nextHint === 'followers') window.__rwFollowNet.followersHasMore = v.has_next_page;
+                    } else if (k === 'users' && Array.isArray(v) && (nextHint || reqKind)) {
+                      pushUsers(nextHint || reqKind, v);
+                    } else if (k === 'page_info' && v && typeof v.has_next_page === 'boolean' && (nextHint || reqKind)) {
+                      var hk = nextHint || reqKind;
+                      if (hk === 'followers') window.__rwFollowNet.followersHasMore = v.has_next_page;
                       else window.__rwFollowNet.followingHasMore = v.has_next_page;
                     } else {
                       stack.push({ obj: v, hint: nextHint });
@@ -3153,13 +3254,17 @@ public class MainActivity extends Activity {
               }
               if (window.fetch) {
                 var origFetch = window.fetch;
-                window.fetch = function(input){
+                window.fetch = function(input, init){
                   var url = typeof input === 'string' ? input : (input && input.url) || '';
+                  var fn = extractFriendlyName(init && init.body);
+                  if (!fn && init && init.headers && typeof init.headers === 'object') {
+                    fn = init.headers['X-FB-Friendly-Name'] || init.headers['x-fb-friendly-name'] || '';
+                  }
                   return origFetch.apply(this, arguments).then(function(res){
                     try {
                       if (url && (url.indexOf('/friendships/') >= 0 || url.indexOf('/graphql') >= 0)) {
                         var st = res.status;
-                        res.clone().text().then(function(t){ inspectResponse(url, st, t); }).catch(function(){});
+                        res.clone().text().then(function(t){ inspectResponse(url, st, t, fn); }).catch(function(){});
                       }
                     } catch (e) {}
                     return res;
@@ -3169,17 +3274,28 @@ public class MainActivity extends Activity {
               if (window.XMLHttpRequest && XMLHttpRequest.prototype) {
                 var origOpen = XMLHttpRequest.prototype.open;
                 var origSend = XMLHttpRequest.prototype.send;
+                var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
                 XMLHttpRequest.prototype.open = function(m, u){
                   this.__rwFollowUrl = String(u || '');
+                  this.__rwFollowFn = '';
                   return origOpen.apply(this, arguments);
                 };
-                XMLHttpRequest.prototype.send = function(){
+                XMLHttpRequest.prototype.setRequestHeader = function(k, v){
+                  if (k && String(k).toLowerCase() === 'x-fb-friendly-name') {
+                    this.__rwFollowFn = String(v || '');
+                  }
+                  return origSetHeader.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function(body){
                   var xhr = this;
+                  if (!xhr.__rwFollowFn && body) {
+                    xhr.__rwFollowFn = extractFriendlyName(body);
+                  }
                   xhr.addEventListener('load', function(){
                     try {
                       var url = xhr.__rwFollowUrl || '';
                       if (url.indexOf('/friendships/') >= 0 || url.indexOf('/graphql') >= 0) {
-                        inspectResponse(url, xhr.status, xhr.responseText || '');
+                        inspectResponse(url, xhr.status, xhr.responseText || '', xhr.__rwFollowFn || '');
                       }
                     } catch (e) {}
                   });
@@ -3197,7 +3313,8 @@ public class MainActivity extends Activity {
                 api:1, graphql:1, static:1, session:1, challenge:1, consent:1, oauth:1,
                 download:1, directory:1, nametag:1, archive:1, notifications:1, create:1
               };
-              var BUTTON_WORDS = { follow:1, following:1, requested:1, remove:1, message:1, verified:1 };
+              var ROW_ACTION_WORDS = { follow:1, following:1, 'follow back':1, requested:1, remove:1 };
+              var IGNORE_NAME_WORDS = { follow:1, following:1, 'follow back':1, requested:1, remove:1, message:1, verified:1 };
               if (!window.__rwFollowDomState) {
                 window.__rwFollowDomState = {
                   seenFollowers: {},
@@ -3207,10 +3324,39 @@ public class MainActivity extends Activity {
                   noGrowthTicks: 0,
                   scrolls: 0,
                   clickedTab: false,
+                  cursorBusy: false,
                   doneSent: false
                 };
               }
               function clean(s){ return String(s || '').replace(/\\s+/g, ' ').trim(); }
+              function ck(n){
+                var parts = String(document.cookie || '').split(';');
+                for (var i = 0; i < parts.length; i++) {
+                  var p = parts[i].trim();
+                  if (p.indexOf(n + '=') === 0) return decodeURIComponent(p.substring(n.length + 1));
+                }
+                return '';
+              }
+              function parseHumanCount(text){
+                var m = String(text || '').replace(/,/g, '').match(/(\\d+(?:\\.\\d+)?)\\s*([kKmM])?/);
+                if (!m) return 0;
+                var val = Number(m[1] || 0);
+                if (!Number.isFinite(val) || val <= 0) return 0;
+                if (m[2] && m[2].toLowerCase() === 'k') val *= 1000;
+                else if (m[2] && m[2].toLowerCase() === 'm') val *= 1000000;
+                return Math.round(val);
+              }
+              function readProfileCounts(){
+                var fc = 0;
+                var gc = 0;
+                var fLink = document.querySelector('a[href*="/followers"]');
+                var gLink = document.querySelector('a[href*="/following"]');
+                if (fLink) fc = parseHumanCount(fLink.innerText || fLink.textContent || '');
+                if (gLink) gc = parseHumanCount(gLink.innerText || gLink.textContent || '');
+                if ((fc > 0 || gc > 0) && window.RWFollow && window.RWFollow.setExpectedCounts) {
+                  try { window.RWFollow.setExpectedCounts(fc, gc); } catch (e) {}
+                }
+              }
               function findOwnUsername(){
                 var links = document.querySelectorAll('a[href^="/"]');
                 for (var i = 0; i < links.length; i++) {
@@ -3231,8 +3377,9 @@ public class MainActivity extends Activity {
               function findSuggestedBoundary(root){
                 var els = root.querySelectorAll('h1, h2, h3, h4, span, div');
                 for (var i = 0; i < els.length; i++) {
+                  if (els[i].children.length > 1) continue;
                   var t = clean(els[i].textContent || '');
-                  if (/^(Suggested for you|Suggestions for you|Discover people)$/i.test(t) && els[i].children.length === 0) {
+                  if (/^(Suggested(?: for you)?|Suggestions(?: for you)?|Discover people|People you may know|Similar accounts|Suggested accounts)$/i.test(t)) {
                     return els[i];
                   }
                 }
@@ -3247,7 +3394,7 @@ public class MainActivity extends Activity {
                   var d = divs[i];
                   if (d.scrollHeight <= d.clientHeight + 25) continue;
                   var st = window.getComputedStyle(d);
-                  if (st.overflowY === 'auto' || st.overflowY === 'scroll') {
+                  if (st.overflowY === 'auto' || st.overflowY === 'scroll' || st.overflowY === 'overlay') {
                     if (d.scrollHeight > bestHeight) {
                       bestHeight = d.scrollHeight;
                       best = d;
@@ -3271,16 +3418,34 @@ public class MainActivity extends Activity {
                 }
                 return fallbackKind;
               }
-              function scrapeDom(kind){
+              function hasFollowRowActionButton(row){
+                if (!row) return false;
+                var btns = row.querySelectorAll('button, [role="button"]');
+                for (var i = 0; i < btns.length; i++) {
+                  var txt = clean(btns[i].innerText || btns[i].textContent || '').toLowerCase();
+                  if (ROW_ACTION_WORDS[txt]) return true;
+                }
+                return false;
+              }
+              function scrapeDomStrict(kind){
                 var st = window.__rwFollowDomState;
                 var activeKind = detectVisibleListKind(kind);
-                var seen = activeKind === 'following' ? st.seenFollowing : st.seenFollowers;
-                var viewer = String(window.__rwFollowUsername || '').replace(/^@/, '').toLowerCase();
                 var dialog = document.querySelector('[role="dialog"]');
                 var onListRoute = window.location.pathname.indexOf('/' + activeKind) >= 0;
                 var container = dialog || (onListRoute ? (document.querySelector('[role="main"]') || document.body) : null);
                 if (!container) return { added: 0, total: 0, container: null, kind: activeKind };
 
+                // If network interception already delivered clean API data for this list,
+                // never mix fuzzy DOM links on top of it. Also wait briefly for the
+                // initial network payload before falling back to strict DOM scraping.
+                var net = window.__rwFollowNet || {};
+                var netCount = activeKind === 'following' ? net.followingCount : net.followersCount;
+                if (netCount > 0 || st.scrolls < 2) {
+                  return { added: 0, total: netCount, container: container, kind: activeKind };
+                }
+
+                var seen = activeKind === 'following' ? st.seenFollowing : st.seenFollowers;
+                var viewer = String(window.__rwFollowUsername || '').replace(/^@/, '').toLowerCase();
                 var boundary = findSuggestedBoundary(container);
                 var links = container.querySelectorAll('a[href^="/"]');
                 var batch = [];
@@ -3294,33 +3459,43 @@ public class MainActivity extends Activity {
                   var handle = m[1];
                   var lower = handle.toLowerCase();
                   if (RESERVED[lower] || (viewer && lower === viewer)) continue;
-                  var row = a.closest('div[role="listitem"], li, div[style*="flex"], div');
-                  if (row && row.parentElement && row.parentElement.children.length < 2) row = row.parentElement;
-                  var hasRowSignal = Boolean(
-                    dialog ||
-                    (row && (row.querySelector('img') || row.querySelector('button, [role="button"]')))
-                  );
-                  if (!hasRowSignal) continue;
+
+                  // Walk up to the row containing both avatar and Follow/Following/Remove button.
+                  var row = a.parentElement;
+                  var validRow = null;
+                  for (var depth = 0; depth < 6 && row && row !== container; depth++) {
+                    if (row.querySelector('img') && hasFollowRowActionButton(row)) {
+                      var rowLinks = row.querySelectorAll('a[href^="/"]');
+                      var distinctHandles = {};
+                      for (var rl = 0; rl < rowLinks.length; rl++) {
+                        var rm = (rowLinks[rl].getAttribute('href') || '').match(/^\\/([A-Za-z0-9._]{1,35})\\/?$/);
+                        if (rm && !RESERVED[rm[1].toLowerCase()]) distinctHandles[rm[1].toLowerCase()] = 1;
+                      }
+                      if (Object.keys(distinctHandles).length === 1) {
+                        validRow = row;
+                        break;
+                      }
+                    }
+                    row = row.parentElement;
+                  }
+                  if (!validRow) continue;
                   if (seen[lower]) continue;
                   seen[lower] = 1;
 
                   var avatar = '';
                   var fullName = '';
-                  var searchBox = row && row.innerText && row.innerText.length < 240 ? row : a.parentElement;
-                  if (searchBox) {
-                    var img = searchBox.querySelector('img');
-                    if (img && img.src) avatar = String(img.src);
-                    var spans = searchBox.querySelectorAll('span');
-                    for (var s = 0; s < spans.length; s++) {
-                      if (spans[s].children.length > 0) continue;
-                      var txt = clean(spans[s].innerText || '');
-                      if (!txt) continue;
-                      var tl = txt.toLowerCase();
-                      if (tl === lower || BUTTON_WORDS[tl]) continue;
-                      if (txt.length >= 1 && txt.length <= 60) {
-                        fullName = txt;
-                        break;
-                      }
+                  var img = validRow.querySelector('img');
+                  if (img && img.src) avatar = String(img.src);
+                  var spans = validRow.querySelectorAll('span');
+                  for (var s = 0; s < spans.length; s++) {
+                    if (spans[s].children.length > 0) continue;
+                    var txt = clean(spans[s].innerText || '');
+                    if (!txt) continue;
+                    var tl = txt.toLowerCase();
+                    if (tl === lower || IGNORE_NAME_WORDS[tl]) continue;
+                    if (txt.length >= 1 && txt.length <= 60) {
+                      fullName = txt;
+                      break;
                     }
                   }
                   batch.push({ username: handle, fullName: fullName, avatar: avatar, pk: '' });
@@ -3354,6 +3529,32 @@ public class MainActivity extends Activity {
                 }
                 return false;
               }
+              async function fetchNextCursorPage(kind, maxId){
+                var st = window.__rwFollowDomState;
+                var pk = ck('ds_user_id') || window.__rwFollowPk || '';
+                if (!pk || !maxId || st.cursorBusy) return;
+                st.cursorBusy = true;
+                try {
+                  var claim = '0';
+                  try { claim = sessionStorage.getItem('www-claim-v2') || '0'; } catch (e) {}
+                  var url = '/api/v1/friendships/' + encodeURIComponent(pk) + '/' + kind + '/?count=24&max_id=' + encodeURIComponent(maxId) + '&search_surface=follow_list_page';
+                  await fetch(url, {
+                    method: 'GET',
+                    credentials: 'include',
+                    headers: {
+                      'accept': '*/*',
+                      'x-ig-app-id': '936619743392459',
+                      'x-asbd-id': '359341',
+                      'x-ig-www-claim': claim,
+                      'x-requested-with': 'XMLHttpRequest',
+                      'x-csrftoken': ck('csrftoken')
+                    }
+                  });
+                } catch (e) {
+                } finally {
+                  st.cursorBusy = false;
+                }
+              }
               window.__rwFollowPoll = function(){
                 var st = window.__rwFollowDomState;
                 if (document.querySelector('input[type="password"]')) {
@@ -3374,12 +3575,16 @@ public class MainActivity extends Activity {
                   }
                   return;
                 }
-                var scraped = scrapeDom(phase);
-                var activeKind = scraped.kind || phase;
-                var prevTotal = activeKind === 'following' ? st.followingCount : st.followersCount;
-                if (scraped.total > prevTotal) {
-                  if (activeKind === 'following') st.followingCount = scraped.total;
-                  else st.followersCount = scraped.total;
+                readProfileCounts();
+
+                var scraped = scrapeDomStrict(phase);
+                var net = window.__rwFollowNet || {};
+                var netTotal = phase === 'following' ? net.followingCount : net.followersCount;
+                var total = Math.max(scraped.total, netTotal);
+                var prevTotal = phase === 'following' ? st.followingCount : st.followersCount;
+                if (total > prevTotal) {
+                  if (phase === 'following') st.followingCount = total;
+                  else st.followersCount = total;
                   st.noGrowthTicks = 0;
                 } else {
                   st.noGrowthTicks += 1;
@@ -3392,7 +3597,6 @@ public class MainActivity extends Activity {
                   window.RWFollow.phaseDone(phase, false, true, 'Instagram asked to wait a few minutes before loading more.');
                   return;
                 }
-                var net = window.__rwFollowNet || {};
                 if (net.rateLimited) {
                   st.doneSent = true;
                   window.RWFollow.phaseDone(phase, false, true, net.rateMsg || 'Instagram rate-limited this page (HTTP 429).');
@@ -3403,28 +3607,38 @@ public class MainActivity extends Activity {
                 if (clickListTabIfNeeded(phase)) return;
 
                 var apiHasMore = phase === 'following' ? net.followingHasMore : net.followersHasMore;
-                console.warn('[FollowDOM] phase=' + phase + ' domTotal=' + scraped.total + ' noGrowth=' + st.noGrowthTicks + ' scrolls=' + st.scrolls + ' apiHasMore=' + apiHasMore);
+                var nextMaxId = phase === 'following' ? net.followingNextMaxId : net.followersNextMaxId;
+                var expected = phase === 'following' ? net.expectedFollowing : net.expectedFollowers;
+                console.warn('[FollowDOM] phase=' + phase + ' total=' + total + ' net=' + netTotal + ' expected=' + expected + ' noGrowth=' + st.noGrowthTicks + ' scrolls=' + st.scrolls + ' apiHasMore=' + apiHasMore + ' hasMaxId=' + Boolean(nextMaxId));
 
-                if (apiHasMore === false && scraped.total > 0 && st.noGrowthTicks >= 2) {
+                if (apiHasMore === false && total > 0 && st.noGrowthTicks >= 2) {
                   st.doneSent = true;
                   window.RWFollow.phaseDone(phase, true, false, '');
                   return;
                 }
-                if (st.noGrowthTicks >= 6 && (scraped.total > 0 || st.scrolls >= 2)) {
-                  st.doneSent = true;
-                  window.RWFollow.phaseDone(phase, scraped.total > 0, false, '');
+                // If scroll stalled while Instagram gave a next_max_id cursor, advance politely.
+                if (st.noGrowthTicks >= 3 && nextMaxId) {
+                  void fetchNextCursorPage(phase, nextMaxId);
                   return;
                 }
-                if (st.scrolls >= 65) {
+                if (st.noGrowthTicks >= 9 && (total > 0 || st.scrolls >= 3)) {
+                  var looksComplete = (apiHasMore === false) || (expected > 0 && total >= Math.floor(expected * 0.95));
+                  st.doneSent = true;
+                  window.RWFollow.phaseDone(phase, looksComplete, false, '');
+                  return;
+                }
+                if (st.scrolls >= 250) {
                   st.doneSent = true;
                   window.RWFollow.phaseDone(phase, false, false, 'Reached scroll limit for one pass.');
                   return;
                 }
                 var scroller = findScrollable(scraped.container);
                 if (scroller) {
-                  scroller.scrollBy(0, Math.max(320, Math.round(scroller.clientHeight * 0.8)));
+                  scroller.scrollTop = scroller.scrollHeight;
+                  scroller.scrollBy(0, Math.max(400, Math.round(scroller.clientHeight * 0.9)));
                 } else {
-                  window.scrollBy(0, 650);
+                  window.scrollTo(0, document.body ? document.body.scrollHeight : 10000);
+                  window.scrollBy(0, 750);
                 }
                 st.scrolls += 1;
               };

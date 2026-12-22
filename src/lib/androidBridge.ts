@@ -1105,6 +1105,10 @@ interface FollowListsPartial {
   followers: FollowUser[];
   following: FollowUser[];
   complete: boolean;
+  followersComplete?: boolean;
+  followingComplete?: boolean;
+  expectedFollowers?: number;
+  expectedFollowing?: number;
 }
 
 let followProgressSink: ((partial: FollowListsPartial) => void) | null = null;
@@ -1121,11 +1125,30 @@ function ensureFollowProgressReceiver(): void {
         followers: Array.isArray(parsed?.followers) ? parsed.followers : [],
         following: Array.isArray(parsed?.following) ? parsed.following : [],
         complete: Boolean(parsed?.complete),
+        followersComplete:
+          typeof parsed?.followersComplete === 'boolean' ? parsed.followersComplete : undefined,
+        followingComplete:
+          typeof parsed?.followingComplete === 'boolean' ? parsed.followingComplete : undefined,
+        expectedFollowers:
+          typeof parsed?.expectedFollowers === 'number' ? parsed.expectedFollowers : undefined,
+        expectedFollowing:
+          typeof parsed?.expectedFollowing === 'number' ? parsed.expectedFollowing : undefined,
       });
     } catch {
       // ignore malformed partial payloads
     }
   };
+}
+
+export interface FollowListsFetchResult {
+  followers: FollowUser[];
+  following: FollowUser[];
+  complete?: boolean;
+  followersComplete?: boolean;
+  followingComplete?: boolean;
+  expectedFollowers?: number;
+  expectedFollowing?: number;
+  error?: string;
 }
 
 export async function androidFetchFollowLists(
@@ -1134,7 +1157,7 @@ export async function androidFetchFollowLists(
   onPartial?: (partial: FollowListsPartial) => void,
   viewerUsername?: string,
   mode: 'auto' | 'interactive' = 'auto'
-): Promise<{ followers: FollowUser[]; following: FollowUser[]; complete?: boolean; error?: string }> {
+): Promise<FollowListsFetchResult> {
   const parsedAuth = parseSessionCookieBasics(rawCookie);
   let pk = String(viewerPk || parsedAuth.dsUserId || '').trim();
   const cleanUsername = String(viewerUsername || '')
@@ -1148,10 +1171,14 @@ export async function androidFetchFollowLists(
       pk = '';
     }
   }
-  const out = {
+  const out: FollowListsFetchResult = {
     followers: [] as FollowUser[],
     following: [] as FollowUser[],
     complete: false,
+    followersComplete: undefined,
+    followingComplete: undefined,
+    expectedFollowers: undefined,
+    expectedFollowing: undefined,
     error: undefined as string | undefined,
   };
   if (!parsedAuth.sessionid) {
@@ -1209,6 +1236,18 @@ export async function androidFetchFollowLists(
     out.followers = followers;
     out.following = following;
     out.complete = Boolean(parsed.complete);
+    if (typeof parsed.followersComplete === 'boolean') {
+      out.followersComplete = parsed.followersComplete;
+    }
+    if (typeof parsed.followingComplete === 'boolean') {
+      out.followingComplete = parsed.followingComplete;
+    }
+    if (typeof parsed.expectedFollowers === 'number' && parsed.expectedFollowers > 0) {
+      out.expectedFollowers = parsed.expectedFollowers;
+    }
+    if (typeof parsed.expectedFollowing === 'number' && parsed.expectedFollowing > 0) {
+      out.expectedFollowing = parsed.expectedFollowing;
+    }
     if (parsed.status === 'login_required') {
       out.error = message || 'Instagram session expired. Sign in again.';
       return finishOut();

@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { ExternalLink, Globe, RefreshCw, Search, Users } from 'lucide-react';
-import type { FollowUser } from '../types/reel';
+import { AlertTriangle, ExternalLink, Globe, RefreshCw, Search, Users } from 'lucide-react';
+import type { AccountVault, FollowUser } from '../types/reel';
 import { buildFollowCheck } from '../lib/followCheck';
 
 interface FollowCheckViewProps {
   followers: FollowUser[];
   following: FollowUser[];
+  meta?: AccountVault['followCheckMeta'];
   onRefresh?: () => void;
   onOpenPage?: () => void;
   isRefreshing?: boolean;
@@ -17,6 +18,7 @@ type TabKey = 'notFollowingBack' | 'notFollowedBack' | 'mutuals';
 export function FollowCheckView({
   followers,
   following,
+  meta,
   onRefresh,
   onOpenPage,
   isRefreshing,
@@ -93,6 +95,30 @@ export function FollowCheckView({
     { key: 'mutuals', label: 'Mutuals', count: result.mutuals.length },
   ];
 
+  const partialReasons: string[] = [];
+  if (!isRefreshing && meta) {
+    const expF = meta.expectedFollowers || 0;
+    const expG = meta.expectedFollowing || 0;
+    const incompleteF =
+      meta.followersComplete === false || (expF > 0 && followers.length < Math.floor(expF * 0.9));
+    const incompleteG =
+      meta.followingComplete === false || (expG > 0 && following.length < Math.floor(expG * 0.9));
+    if (incompleteF) {
+      partialReasons.push(
+        expF > 0
+          ? `followers (${followers.length.toLocaleString()} of ${expF.toLocaleString()})`
+          : `followers (${followers.length.toLocaleString()} loaded)`
+      );
+    }
+    if (incompleteG) {
+      partialReasons.push(
+        expG > 0
+          ? `following (${following.length.toLocaleString()} of ${expG.toLocaleString()})`
+          : `following (${following.length.toLocaleString()} loaded)`
+      );
+    }
+  }
+
   return (
     <div className="space-y-4">
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6">
@@ -104,7 +130,10 @@ export function FollowCheckView({
             <div>
               <h3 className="font-display font-extrabold text-slate-900 text-base">Follow check</h3>
               <p className="text-[11px] text-slate-500">
-                {followers.length.toLocaleString()} followers · {following.length.toLocaleString()} following
+                {followers.length.toLocaleString()}
+                {meta?.expectedFollowers ? ` / ${meta.expectedFollowers.toLocaleString()}` : ''} followers ·{' '}
+                {following.length.toLocaleString()}
+                {meta?.expectedFollowing ? ` / ${meta.expectedFollowing.toLocaleString()}` : ''} following
               </p>
             </div>
           </div>
@@ -139,6 +168,15 @@ export function FollowCheckView({
           <p className="mt-3 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2">
             {error}
           </p>
+        )}
+
+        {partialReasons.length > 0 && (
+          <div className="mt-3 flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              Partial list for {partialReasons.join(' and ')}. Some accounts may look one-sided until the full list finishes — tap Refresh or Open IG page to finish loading.
+            </span>
+          </div>
         )}
 
         <div className="mt-4 flex flex-wrap gap-2">
