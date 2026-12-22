@@ -24,7 +24,7 @@ import type {
 } from './types/reel';
 import { filterAndSortFriends } from './lib/filter';
 import { parseInstagramExportFiles } from './lib/instagramParser';
-import { extractInstagramJsonFromUnzipped, unzipArchive } from './lib/zipParser';
+import { extractFollowListsFromUnzipped, extractInstagramJsonFromUnzipped, unzipArchive } from './lib/zipParser';
 import { aggregateGlobalStats, computeNightScore, computeRatio } from './lib/telemetry';
 import { buildHighlightTimeline, computeHighlightsForRange, getHighlightRangeBounds } from './lib/highlights';
 import {
@@ -377,6 +377,7 @@ export default function App() {
       const unzipped = await unzipArchive(zipFile);
       const parsedInputs = await extractInstagramJsonFromUnzipped(unzipped);
       const watchHistory = extractWatchHistoryFromUnzipped(unzipped);
+      const followLists = extractFollowListsFromUnzipped(unzipped);
       if (parsedInputs.length === 0) {
         setErrorMessage('No Instagram message files were found inside this ZIP. Make sure it is the export ZIP from Instagram (it contains your_instagram_activity/messages/inbox).');
         return;
@@ -396,6 +397,8 @@ export default function App() {
         detectedViewerName: result.detectedViewerName,
         highlights: result.highlights,
         watchHistory: watchHistory || null,
+        followers: followLists.followers.length > 0 ? followLists.followers : undefined,
+        following: followLists.following.length > 0 ? followLists.following : undefined,
         friends: result.friends,
       };
       await persistAndActivateVault(vault);

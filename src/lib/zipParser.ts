@@ -1,6 +1,7 @@
 import { strFromU8, unzip, type Unzipped } from 'fflate';
+import type { FollowUser } from '../types/reel';
 import type { RawInstagramExportFile } from './instagramParser';
-import { parseInstagramHtmlExport } from './htmlExportParser';
+import { decodeHtmlEntities, parseInstagramHtmlExport } from './htmlExportParser';
 
 /** True for chat HTML pages and JSON files inside an Instagram export ZIP. */
 export function isNeededExportFile(name: string): boolean {
@@ -9,6 +10,9 @@ export function isNeededExportFile(name: string): boolean {
   if (lower.endsWith('.json')) return true;
   if (!lower.endsWith('.html')) return false;
   if (lower.includes('/messages/inbox/') && /\/message[^/]*\.html$/.test(lower)) {
+    return true;
+  }
+  if (/followers_and_following\/(?:followers_\d+|following)\.html$/.test(lower)) {
     return true;
   }
   // Watch history pages (export's videos_watched / watch_history / viewed_reels).
@@ -131,4 +135,87 @@ export async function extractInstagramJsonFromZip(
 ): Promise<RawInstagramExportFile[]> {
   const unzipped = await unzipArchive(zipFileOrBuffer);
   return extractInstagramJsonFromUnzipped(unzipped);
+}
+
+function addFollowUser(
+  target: FollowUser[],
+  seen: Set<string>,
+  rawUsername: string,
+  fullName: string = ''
+): void {
+  const clean = String(rawUsername || '')
+    .replace(/^https?:\/\/(?:www\.)?instagram\.com\//i, '')
+    .replace(/^@/, '')
+    .split(/[/?#]/)[0]
+    .trim();
+  if (!clean || !/^[A-Za-z0-9._]{1,40}$/.test(clean)) return;
+  const key = clean.toLowerCase();
+  if (seen.has(key)) return;
+  seen.add(key);
+  target.push({ username: `@${clean}`, fullName: fullName.trim() });
+}
+
+function extractFollowEntriesFromJson(json: unknown, out: FollowUser[], seen: Set<string>): void {
+  const list = Array.isArray(json)
+    ? json
+    : json && typeof json === 'object'
+    ? (json as any).relationships_following ||
+      (json as any).relationships_followers ||
+      (json as any).users ||
+      []
+    : [];
+  if (!Array.isArray(list)) return;
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const sld = Array.isArray((item as any).string_list_data) ? (item as any).string_list_data[0] : null;
+    const value =
+      sld?.value ||
+      (item as any).string_map_data?.Username?.value ||
+      (item as any).title ||
+      (item as any).username ||
+      sld?.href ||
+      '';
+    if (value) addFollowUser(out, seen, String(value));
+  }
+}
+
+function extractFollowEntriesFromHtml(html: string, out: FollowUser[], seen: Set<string>): void {
+  const hrefRe = /href="https?:\/\/(?:www\.)?instagram\.com\/(?:_u\/)?([A-Za-z0-9._]{1,40})\/?"/gi;
+  let match: RegExpExecArray | null;
+  while ((match = hrefRe.exec(html))) {
+    addFollowUser(out, seen, decodeHtmlEntities(match[1]));
+  }
+}
+
+/** Reads followers and following lists from an Instagram export ZIP when present. */
+export function extractFollowListsFromUnzipped(
+  unzipped: Unzipped
+): { followers: FollowUser[]; following: FollowUser[] } {
+  const followers: FollowUser[] = [];
+  const following: FollowUser[] = [];
+  const seenFollowers = new Set<string>();
+  const seenFollowing = new Set<string>();
+
+  for (const [relativePath, fileBytes] of Object.entries(unzipped)) {
+    const lower = relativePath.toLowerCase().replace(/\\/g, '/');
+    const isFollowers = /followers_and_following\/followers_\d+\.(json|html)$/.test(lower);
+    const isFollowing = /followers_and_following\/following\.(json|html)$/.test(lower);
+    if (!isFollowers && !isFollowing) continue;
+
+    const text = strFromU8(fileBytes);
+    const target = isFollowers ? followers : following;
+    const seen = isFollowers ? seenFollowers : seenFollowing;
+
+    if (lower.endsWith('.json')) {
+      try {
+        extractFollowEntriesFromJson(JSON.parse(text), target, seen);
+      } catch {
+        // ignore malformed json
+      }
+    } else {
+      extractFollowEntriesFromHtml(text, target, seen);
+    }
+  }
+
+  return { followers, following };
 }

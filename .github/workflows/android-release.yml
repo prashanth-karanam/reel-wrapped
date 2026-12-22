@@ -45,7 +45,7 @@ jobs:
             exit 1
           fi
           printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > android/ci-debug.keystore
-          keytool -list -keystore android/ci-debug.keystore -storepass android -alias androiddebugkey | grep -i "SHA256"
+          keytool -list -keystore android/ci-debug.keystore -storepass android -alias androiddebugkey | grep -iE "SHA-?256"
 
       - name: Compute next version and patch manifests
         id: version

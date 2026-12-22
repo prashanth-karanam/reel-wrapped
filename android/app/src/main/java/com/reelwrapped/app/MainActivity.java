@@ -1080,6 +1080,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startFollowListsScan(String reqId, String viewerPk) {
+            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk));
+        }
+
+        @JavascriptInterface
         public void startWatchHistoryScan() {
             Log.i(TAG, "JS requested watch history scan");
             runOnUiThread(() -> openWatchHistoryScan());
@@ -2344,6 +2349,285 @@ public class MainActivity extends Activity {
                 }
                 return window.__rwComments.items.length;
               };
+            })();
+            """;
+
+    // ---------------------------------------------------------------------
+    // Follow lists check: runs inside an INVISIBLE WebView on instagram.com
+    // so requests carry Chromium TLS, HttpOnly cookies, csrftoken & claim.
+    // ---------------------------------------------------------------------
+
+    private WebView followWebView;
+    private Handler followHandler;
+    private boolean followScanFinished;
+
+    private void destroyFollowWebView() {
+        if (followHandler != null) {
+            followHandler.removeCallbacksAndMessages(null);
+            followHandler = null;
+        }
+        if (followWebView != null) {
+            try {
+                if (followWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) followWebView.getParent()).removeView(followWebView);
+                }
+                followWebView.stopLoading();
+                followWebView.destroy();
+            } catch (Exception ignored) {
+            }
+            followWebView = null;
+        }
+    }
+
+    private void openFollowListsScan(String reqId, String viewerPk) {
+        if (followWebView != null) {
+            deliverAsyncResult(reqId, "{\"status\":\"error\",\"message\":\"Follow check already running.\"}");
+            return;
+        }
+        final WebView webView = createSilentInstagramWebView();
+        if (webView == null) {
+            deliverAsyncResult(reqId, "{\"status\":\"error\",\"message\":\"Follow scanner unavailable.\"}");
+            return;
+        }
+        followWebView = webView;
+        followScanFinished = false;
+        final String cookies = readInstagramCookies();
+        String fallbackPk = (viewerPk != null && !viewerPk.isEmpty())
+                ? viewerPk
+                : extractCookieValue(cookies, "ds_user_id");
+        if (fallbackPk == null) fallbackPk = "";
+        final String resolvedFallbackPk = fallbackPk;
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final AtomicBoolean started = new AtomicBoolean(false);
+
+        final Handler handler = new Handler(Looper.getMainLooper());
+        followHandler = handler;
+
+        webView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void finish(String payload) {
+                runOnUiThread(() -> {
+                    if (!followScanFinished) {
+                        followScanFinished = true;
+                        settled.set(true);
+                        destroyFollowWebView();
+                        deliverAsyncResult(reqId, payload == null ? "{\"status\":\"error\"}" : payload);
+                    }
+                });
+            }
+        }, "RWFollow");
+
+        final Runnable timeout = () -> {
+            if (settled.get() || followWebView != webView) return;
+            settled.set(true);
+            followScanFinished = true;
+            destroyFollowWebView();
+            deliverAsyncResult(reqId, "{\"status\":\"error\",\"message\":\"Follow check timed out.\"}");
+        };
+
+        webView.setWebViewClient(createSilentInstagramClient(new SilentPageCallbacks() {
+            @Override
+            public void onPageStarted(WebView view, String url) {
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (settled.get() || followWebView != webView) return;
+                if (url != null && url.contains("/accounts/login")) {
+                    settled.set(true);
+                    followScanFinished = true;
+                    destroyFollowWebView();
+                    deliverAsyncResult(reqId, "{\"status\":\"login_required\",\"message\":\"Instagram session expired. Sign in again.\"}");
+                    return;
+                }
+                if (started.compareAndSet(false, true)) {
+                    String initJs = "window.__rwFollowPk = " + JSONObject.quote(resolvedFallbackPk) + ";\n" + FOLLOW_SCAN_JS;
+                    view.evaluateJavascript(initJs, null);
+                }
+            }
+
+            @Override
+            public void onMainFrameError() {
+                if (!settled.get() && followWebView == webView) {
+                    settled.set(true);
+                    followScanFinished = true;
+                    destroyFollowWebView();
+                    deliverAsyncResult(reqId, "{\"status\":\"error\",\"message\":\"Could not reach Instagram. Check your connection.\"}");
+                }
+            }
+        }));
+
+        handler.postDelayed(timeout, 55000L);
+        webView.loadUrl("https://www.instagram.com/");
+    }
+
+    private static final String FOLLOW_SCAN_JS = """
+            (function(){
+              if (window.__rwFollowRunning) return;
+              window.__rwFollowRunning = true;
+              function ck(n){
+                var parts = String(document.cookie || '').split(';');
+                for (var i = 0; i < parts.length; i++) {
+                  var p = parts[i].trim();
+                  if (p.indexOf(n + '=') === 0) return decodeURIComponent(p.substring(n.length + 1));
+                }
+                return '';
+              }
+              function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
+              function getPk(){
+                var pk = ck('ds_user_id') || window.__rwFollowPk || '';
+                if (!pk) {
+                  var html = document.documentElement ? document.documentElement.innerHTML : '';
+                  var m = html.match(/"viewerId":"(\\d+)"/) || html.match(/"actorID":"(\\d+)"/);
+                  if (m) pk = m[1];
+                }
+                return pk;
+              }
+              function getClaim(){
+                try { return sessionStorage.getItem('www-claim-v2') || '0'; } catch (e) { return '0'; }
+              }
+              function mapUser(u){
+                if (!u) return null;
+                var username = String(u.username || '').replace(/^@/, '');
+                if (!username) return null;
+                return {
+                  username: '@' + username,
+                  fullName: String(u.full_name || ''),
+                  avatar: String(u.profile_pic_url || u.profile_pic_url_hd || ''),
+                  pk: String(u.pk || u.id || '')
+                };
+              }
+              async function fetchRest(pk, kind, withSurface){
+                var users = [];
+                var seen = {};
+                var maxId = '';
+                var csrf = ck('csrftoken');
+                var claim = getClaim();
+                var lastStatus = 0;
+                var lastMsg = '';
+                for (var page = 0; page < 40; page++) {
+                  var qs = '?count=100';
+                  if (withSurface) qs += '&search_surface=follow_list_page';
+                  if (maxId) qs += '&max_id=' + encodeURIComponent(maxId);
+                  var res = await fetch('/api/v1/friendships/' + encodeURIComponent(pk) + '/' + kind + '/' + qs, {
+                    method: 'GET',
+                    credentials: 'include',
+                    headers: {
+                      'x-ig-app-id': '936619743392459',
+                      'x-asbd-id': '359341',
+                      'x-ig-www-claim': claim,
+                      'x-requested-with': 'XMLHttpRequest',
+                      'x-csrftoken': csrf
+                    }
+                  });
+                  lastStatus = res.status;
+                  var text = await res.text();
+                  var json = null;
+                  try { json = JSON.parse(text); } catch (e) {}
+                  if (json && json.message) lastMsg = String(json.message);
+                  if (!res.ok || !json || !Array.isArray(json.users)) {
+                    return { ok: false, status: lastStatus, message: lastMsg || ('HTTP ' + lastStatus), users: users };
+                  }
+                  for (var i = 0; i < json.users.length; i++) {
+                    var mapped = mapUser(json.users[i]);
+                    if (!mapped) continue;
+                    var key = mapped.username.toLowerCase();
+                    if (!seen[key]) { seen[key] = 1; users.push(mapped); }
+                  }
+                  var next = json.next_max_id ? String(json.next_max_id) : '';
+                  if (!next || next === maxId || json.users.length === 0 || json.has_more === false) break;
+                  maxId = next;
+                  await sleep(260);
+                }
+                return { ok: true, status: lastStatus, message: '', users: users };
+              }
+              async function fetchGraphql(pk, kind){
+                var hash = kind === 'followers' ? 'c76146de99bb02f6415203be841dd25a' : 'd04b0a864b4b54837c0d870b0e77e076';
+                var edgeKey = kind === 'followers' ? 'edge_followed_by' : 'edge_follow';
+                var users = [];
+                var seen = {};
+                var after = null;
+                var csrf = ck('csrftoken');
+                var lastStatus = 0;
+                for (var page = 0; page < 40; page++) {
+                  var vars = { id: pk, include_reel: false, fetch_mutual: false, first: 50 };
+                  if (after) vars.after = after;
+                  var url = '/graphql/query/?query_hash=' + hash + '&variables=' + encodeURIComponent(JSON.stringify(vars));
+                  var res = await fetch(url, {
+                    method: 'GET',
+                    credentials: 'include',
+                    headers: {
+                      'x-ig-app-id': '936619743392459',
+                      'x-asbd-id': '359341',
+                      'x-requested-with': 'XMLHttpRequest',
+                      'x-csrftoken': csrf
+                    }
+                  });
+                  lastStatus = res.status;
+                  var json = null;
+                  try { json = await res.json(); } catch (e) {}
+                  var conn = json && json.data && json.data.user && json.data.user[edgeKey];
+                  if (!res.ok || !conn || !Array.isArray(conn.edges)) {
+                    return { ok: false, status: lastStatus, message: 'HTTP ' + lastStatus, users: users };
+                  }
+                  for (var i = 0; i < conn.edges.length; i++) {
+                    var node = conn.edges[i] && conn.edges[i].node;
+                    var mapped = mapUser(node);
+                    if (!mapped) continue;
+                    var key = mapped.username.toLowerCase();
+                    if (!seen[key]) { seen[key] = 1; users.push(mapped); }
+                  }
+                  var pi = conn.page_info || {};
+                  if (!pi.has_next_page || !pi.end_cursor || pi.end_cursor === after) break;
+                  after = String(pi.end_cursor);
+                  await sleep(280);
+                }
+                return { ok: true, status: lastStatus, message: '', users: users };
+              }
+              async function loadKind(pk, kind){
+                var r = await fetchRest(pk, kind, true);
+                if (r.ok) return r;
+                var r2 = await fetchRest(pk, kind, false);
+                if (r2.ok) return r2;
+                var r3 = await fetchGraphql(pk, kind);
+                if (r3.ok) return r3;
+                return r.status >= r3.status ? r : r3;
+              }
+              (async function(){
+                try {
+                  if (document.querySelector('input[type="password"]')) {
+                    window.RWFollow.finish(JSON.stringify({ status: 'login_required', message: 'Instagram session expired. Sign in again.' }));
+                    return;
+                  }
+                  var pk = getPk();
+                  if (!pk) {
+                    window.RWFollow.finish(JSON.stringify({ status: 'error', message: 'Could not detect your Instagram user ID. Sign in again.' }));
+                    return;
+                  }
+                  var followers = await loadKind(pk, 'followers');
+                  var following = await loadKind(pk, 'following');
+                  if (!followers.ok && !following.ok) {
+                    var st = followers.status || following.status;
+                    if (st === 401 || st === 403) {
+                      window.RWFollow.finish(JSON.stringify({ status: 'login_required', message: 'Instagram session expired (HTTP ' + st + '). Sign in again.' }));
+                      return;
+                    }
+                    window.RWFollow.finish(JSON.stringify({
+                      status: 'error',
+                      message: followers.message || following.message || ('Instagram returned HTTP ' + st)
+                    }));
+                    return;
+                  }
+                  window.RWFollow.finish(JSON.stringify({
+                    status: 'ok',
+                    followers: followers.users,
+                    following: following.users,
+                    error: (!followers.ok ? ('Followers: ' + followers.message) : (!following.ok ? ('Following: ' + following.message) : ''))
+                  }));
+                } catch (e) {
+                  window.RWFollow.finish(JSON.stringify({ status: 'error', message: (e && e.message) ? e.message : 'Follow scan error' }));
+                }
+              })();
             })();
             """;
 

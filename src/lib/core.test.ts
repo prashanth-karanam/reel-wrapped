@@ -24,7 +24,7 @@ import {
   summarizeWatchEntries,
 } from './watchHistory';
 import { parseInstagramExportFiles } from './instagramParser';
-import { extractInstagramJsonFromZip } from './zipParser';
+import { extractFollowListsFromUnzipped, extractInstagramJsonFromZip } from './zipParser';
 import { buildGeminiPrompt, generateLocalAiRoast } from './aiRoast';
 import { filterAndSortFriends } from './filter';
 import { buildAccountXp, levelInfoForXp } from './xp';
@@ -1041,4 +1041,22 @@ test('parseUpdateManifest returns direct APK update when remote versionCode is n
   assert.equal(info!.versionName, '2.8.3');
   assert.ok(info!.url.endsWith('.apk'));
   assert.equal(info!.notes.length, 2);
+});
+
+test('extractFollowListsFromUnzipped parses JSON and HTML followers/following files', () => {
+  const lists = extractFollowListsFromUnzipped({
+    'connections/followers_and_following/followers_1.json': strToU8(
+      JSON.stringify([{ string_list_data: [{ value: 'alice', href: 'https://www.instagram.com/alice' }] }])
+    ),
+    'connections/followers_and_following/following.json': strToU8(
+      JSON.stringify({
+        relationships_following: [
+          { title: 'alice', string_list_data: [{ href: 'https://www.instagram.com/_u/alice' }] },
+          { string_list_data: [{ value: 'bob' }] },
+        ],
+      })
+    ),
+  });
+  assert.deepEqual(lists.followers.map((u) => u.username), ['@alice']);
+  assert.deepEqual(lists.following.map((u) => u.username), ['@alice', '@bob']);
 });

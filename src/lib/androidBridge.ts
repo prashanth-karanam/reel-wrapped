@@ -23,6 +23,7 @@ interface AndroidReelWrappedNative {
   getSavedInstagramCookies?: () => string;
   fetchInstagramApi: (apiPathAndQuery: string, cookieHeader: string) => string;
   fetchInstagramApiAsync?: (reqId: string, apiPathAndQuery: string, cookieHeader: string) => void;
+  startFollowListsScan?: (reqId: string, viewerPk: string) => void;
   resolveReelVideoAsync?: (reqId: string, shortcode: string, cookieHeader: string) => void;
   openExternalUrl?: (url: string) => void;
   fetchInstagramApiBatch?: (pathsJson: string, cookieHeader: string) => string;
@@ -1119,6 +1120,42 @@ export async function androidFetchFollowLists(
   if (!pk) {
     out.error = 'Could not resolve your Instagram user id. Sign in again.';
     return out;
+  }
+
+  // Prefer the authenticated WebView scanner so requests carry real Chromium
+  // TLS, HttpOnly cookies, csrftoken, and X-IG-WWW-Claim, with REST + GraphQL fallback.
+  const bridge = window.AndroidReelWrapped;
+  if (bridge?.startFollowListsScan) {
+    try {
+      const raw = await invokeBridgeAsync(
+        (reqId) => bridge.startFollowListsScan!(reqId, pk),
+        60_000
+      );
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.status === 'ok') {
+          const followers: FollowUser[] = Array.isArray(parsed.followers) ? parsed.followers : [];
+          const following: FollowUser[] = Array.isArray(parsed.following) ? parsed.following : [];
+          if (followers.length > 0 || following.length > 0) {
+            return {
+              followers,
+              following,
+              error: parsed.error ? String(parsed.error) : undefined,
+            };
+          }
+        } else if (parsed?.status === 'login_required') {
+          return {
+            followers: [],
+            following: [],
+            error: String(parsed.message || 'Instagram session expired. Sign in again.'),
+          };
+        } else if (parsed?.message) {
+          out.error = String(parsed.message);
+        }
+      }
+    } catch {
+      // fall through to direct API fallback
+    }
   }
 
   const fetchList = async (kind: 'followers' | 'following'): Promise<{ users: FollowUser[]; status: number; message: string }> => {
