@@ -2,7 +2,8 @@
 
 **InstaOne** is a local-first analytics dashboard for Instagram direct message Reel shares. It reads multi-part threads and export ZIP archives on your device, ranks every chat, and shows the numbers people actually want to see.
 
-[![APK downloads](https://img.shields.io/github/downloads/LoKL360/reel-wrapped/total?label=APK%20downloads&color=5865F2)](https://github.com/LoKL360/reel-wrapped/releases)
+[![APK downloads](https://img.shields.io/github/downloads/prashanth-karanam/reel-wrapped/total?label=APK%20downloads&color=5865F2)](https://github.com/prashanth-karanam/reel-wrapped/releases/latest)
+[![Direct APK](https://img.shields.io/badge/Download-Latest%20APK-e11d48)](https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk)
 [![Static site](https://img.shields.io/badge/static%20site-GitHub%20Pages-e11d48)](https://prashanth-karanam.github.io/instaone-web/)
 [![Discord](https://img.shields.io/badge/community-Discord-5865F2)](https://discord.gg/ZtuZnmYm)
 
@@ -30,7 +31,7 @@
 
 | Version | Where | Login |
 | --- | --- | --- |
-| Android APK | [Releases → reel-wrapped.apk](https://github.com/LoKL360/reel-wrapped/releases) | Yes, inside the app only |
+| Android APK | [Download latest instaone.apk](https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk) ([all releases](https://github.com/prashanth-karanam/reel-wrapped/releases)) | Yes, inside the app only |
 | Static site | [prashanth-karanam.github.io/instaone-web](https://prashanth-karanam.github.io/instaone-web/) | No |
 | CLI (Python) | [prashanth-karanam/instagram-reel-counter](https://github.com/prashanth-karanam/instagram-reel-counter) | No |
 | Run locally | Steps below | No |
