@@ -61,7 +61,11 @@ import { Logo } from './components/Logo';
 import { DiscordLink } from './components/DiscordLink';
 import { UpdateNotice } from './components/UpdateNotice';
 import { SiteFooter } from './components/SiteFooter';
-import { checkForUpdate, type UpdateInfo } from './lib/update';
+import {
+  checkForUpdateDetailed,
+  parseNativeUpdatePayload,
+  type UpdateInfo,
+} from './lib/update';
 import { APP_NAME, APP_VERSION_NAME } from './version';
 import { androidScanFeed, isFeedScanAvailable } from './lib/feedScan';
 import { androidScanComments, isCommentCheckAvailable } from './lib/commentScan';
@@ -219,6 +223,15 @@ export default function App() {
 
   const updateVersionRef = useRef(0);
 
+  const applyDetectedUpdate = (info: UpdateInfo, forceOpen = false) => {
+    const isNewerThanShown = info.versionCode > updateVersionRef.current;
+    updateVersionRef.current = info.versionCode;
+    setUpdateInfo(info);
+    if (forceOpen || isNewerThanShown) {
+      setUpdateDismissed(false);
+    }
+  };
+
   /** Checks the GitHub update manifest. Shows the popup when a newer build exists. */
   const runUpdateCheck = async (manual = false) => {
     if (manual) {
@@ -226,26 +239,38 @@ export default function App() {
       setUpdateStatus(null);
     }
     try {
-      const info = await checkForUpdate();
-      if (info) {
-        const isNewerThanShown = info.versionCode > updateVersionRef.current;
-        updateVersionRef.current = info.versionCode;
-        setUpdateInfo(info);
-        if (manual || isNewerThanShown) {
-          setUpdateDismissed(false);
-        }
+      const outcome = await checkForUpdateDetailed();
+      if (outcome.update) {
+        applyDetectedUpdate(outcome.update, manual);
       } else if (manual) {
-        setUpdateStatus(`You are on the latest version (v${APP_VERSION_NAME}).`);
+        setUpdateStatus(
+          outcome.error || `You are on the latest version (v${APP_VERSION_NAME}).`
+        );
       }
     } finally {
       if (manual) setIsCheckingUpdate(false);
     }
   };
 
-  // Update check: once at launch, again every 60 seconds, and when the app returns to the front.
+  // Update check: receive native startup manifest if ready, check at launch,
+  // again every 60 seconds, and when the app returns to the front.
   useEffect(() => {
-    (window as any).__rwCheckForUpdate = () => void runUpdateCheck(false);
-    const first = setTimeout(() => void runUpdateCheck(false), 1200);
+    const w = window as any;
+    w.__rwCheckForUpdate = () => void runUpdateCheck(false);
+    w.__onNativeUpdateManifest = (rawJson: string) => {
+      const info = parseNativeUpdatePayload(rawJson);
+      if (info) applyDetectedUpdate(info, false);
+    };
+    try {
+      const pendingRaw = w.AndroidReelWrapped?.getPendingUpdateManifest?.();
+      if (pendingRaw) {
+        const info = parseNativeUpdatePayload(String(pendingRaw));
+        if (info) applyDetectedUpdate(info, false);
+      }
+    } catch {
+      // ignore bridge access error
+    }
+    const first = setTimeout(() => void runUpdateCheck(false), 350);
     const timer = setInterval(() => void runUpdateCheck(false), 60 * 1000);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void runUpdateCheck(false);
@@ -255,7 +280,8 @@ export default function App() {
       clearTimeout(first);
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
-      delete (window as any).__rwCheckForUpdate;
+      delete w.__rwCheckForUpdate;
+      delete w.__onNativeUpdateManifest;
     };
   }, []);
 
@@ -679,7 +705,11 @@ export default function App() {
   const syncFollowLists = async (
     accountKey: string,
     cookie: string,
-    opts: { onFirstData?: () => void } = {}
+    opts: {
+      viewerUsername?: string;
+      mode?: 'auto' | 'interactive';
+      onFirstData?: () => void;
+    } = {}
   ): Promise<{ followers: FollowUser[]; following: FollowUser[]; complete?: boolean; error?: string }> => {
     let persistChain: Promise<void> = Promise.resolve();
     let firstDataSent = false;
@@ -714,14 +744,20 @@ export default function App() {
         .catch(() => {});
     };
 
-    const res = await androidFetchFollowLists(cookie, '', (partial) => {
-      if (partial.followers.length === 0 && partial.following.length === 0) return;
-      apply(partial.followers, partial.following, false);
-      if (!firstDataSent && partial.followers.length > 0 && partial.following.length > 0) {
-        firstDataSent = true;
-        opts.onFirstData?.();
-      }
-    });
+    const res = await androidFetchFollowLists(
+      cookie,
+      '',
+      (partial) => {
+        if (partial.followers.length === 0 && partial.following.length === 0) return;
+        apply(partial.followers, partial.following, false);
+        if (!firstDataSent && partial.followers.length > 0 && partial.following.length > 0) {
+          firstDataSent = true;
+          opts.onFirstData?.();
+        }
+      },
+      opts.viewerUsername,
+      opts.mode || 'auto'
+    );
     await persistChain;
 
     const gotAny = res.followers.length > 0 || res.following.length > 0;
@@ -764,9 +800,8 @@ export default function App() {
       autoScanRef.current = accountKey;
       followAutoTriedRef.current = accountKey;
       setFollowError(null);
-      // Load followers/following FIRST so Follow Check has data right after login.
-      // Start the heavy reel deep scan only after the first pages arrive (or after
-      // 6 seconds) so the two Instagram request streams do not collide with 429s.
+      // Load followers/following FIRST via a real Instagram page before starting
+      // the heavy DM GraphQL deep scan, so both streams never collide with 429s.
       void (async () => {
         let deepStarted = false;
         const maybeStartDeep = () => {
@@ -774,10 +809,13 @@ export default function App() {
           deepStarted = true;
           void scanReelsDeep(accountKey, cookie);
         };
-        const fallbackTimer = setTimeout(maybeStartDeep, 6000);
+        const fallbackTimer = setTimeout(maybeStartDeep, 25000);
         try {
           setIsFetchingFollows(true);
-          const res = await syncFollowLists(accountKey, cookie, { onFirstData: maybeStartDeep });
+          const res = await syncFollowLists(accountKey, cookie, {
+            viewerUsername: username,
+            mode: 'auto',
+          });
           if (res.followers.length === 0 && res.following.length === 0) {
             if (res.error) setFollowError(res.error);
             followAutoTriedRef.current = '';
@@ -1222,13 +1260,16 @@ export default function App() {
     showToast('Exported local vault JSON');
   };
 
-  const handleFetchFollows = async () => {
+  const handleFetchFollows = async (mode: 'auto' | 'interactive' = 'auto') => {
     if (!activeVault || isFetchingFollows) return;
     if (!isAndroidApp()) {
       const msg = 'Follow check from your live Instagram session requires the Android app.';
       setFollowError(msg);
       showToast(msg);
       return;
+    }
+    if (scanRunRef.current) {
+      scanAbortRef.current = true;
     }
     const liveCookie = getAndroidSavedCookies();
     const cookie = liveCookie || resolveActiveCookie(activeVault.accountKey);
@@ -1245,7 +1286,10 @@ export default function App() {
     setFollowError(null);
     setIsFetchingFollows(true);
     try {
-      const res = await syncFollowLists(accountKey, cookie);
+      const res = await syncFollowLists(accountKey, cookie, {
+        viewerUsername: activeVault.username,
+        mode,
+      });
       setVaults(await listSavedVaults());
       if (res.followers.length === 0 && res.following.length === 0) {
         const msg = res.error || 'Could not load both followers and following lists. Sign in again and retry.';
@@ -1543,7 +1587,8 @@ export default function App() {
                   following={activeVault.following || []}
                   isRefreshing={isFetchingFollows}
                   error={followError}
-                  onRefresh={handleFetchFollows}
+                  onRefresh={() => void handleFetchFollows('auto')}
+                  onOpenPage={() => void handleFetchFollows('interactive')}
                 />
               )}
 

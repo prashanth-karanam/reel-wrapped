@@ -23,7 +23,10 @@ interface AndroidReelWrappedNative {
   getSavedInstagramCookies?: () => string;
   fetchInstagramApi: (apiPathAndQuery: string, cookieHeader: string) => string;
   fetchInstagramApiAsync?: (reqId: string, apiPathAndQuery: string, cookieHeader: string) => void;
-  startFollowListsScan?: (reqId: string, viewerPk: string) => void;
+  startFollowListsScan?: (reqId: string, viewerPk: string, viewerUsername?: string) => void;
+  startFollowListsInteractiveScan?: (reqId: string, viewerPk: string, viewerUsername?: string) => void;
+  getPendingUpdateManifest?: () => string;
+  fetchUpdateManifestAsync?: (reqId: string) => void;
   resolveReelVideoAsync?: (reqId: string, shortcode: string, cookieHeader: string) => void;
   openExternalUrl?: (url: string) => void;
   fetchInstagramApiBatch?: (pathsJson: string, cookieHeader: string) => string;
@@ -1128,10 +1131,15 @@ function ensureFollowProgressReceiver(): void {
 export async function androidFetchFollowLists(
   rawCookie: string,
   viewerPk: string,
-  onPartial?: (partial: FollowListsPartial) => void
+  onPartial?: (partial: FollowListsPartial) => void,
+  viewerUsername?: string,
+  mode: 'auto' | 'interactive' = 'auto'
 ): Promise<{ followers: FollowUser[]; following: FollowUser[]; complete?: boolean; error?: string }> {
   const parsedAuth = parseSessionCookieBasics(rawCookie);
   let pk = String(viewerPk || parsedAuth.dsUserId || '').trim();
+  const cleanUsername = String(viewerUsername || '')
+    .replace(/^@/, '')
+    .trim();
   if (!pk && parsedAuth.sessionid) {
     try {
       const profile = await androidFetchViewerProfileAsync(rawCookie);
@@ -1150,7 +1158,7 @@ export async function androidFetchFollowLists(
     out.error = 'No session cookie. Sign in with Instagram first.';
     return out;
   }
-  if (!pk) {
+  if (!pk && !cleanUsername) {
     out.error = 'Could not resolve your Instagram user id. Sign in again.';
     return out;
   }
@@ -1163,15 +1171,20 @@ export async function androidFetchFollowLists(
     return out;
   };
 
-  // The authenticated WebView scanner is the only path on Android: it carries
-  // real browser cookies and TLS, and streams partial pages as they arrive.
+  // Prefer the real-Instagram-page WebView scraper (sharing the active session):
+  // it navigates to the user's profile followers/following page, scrolls
+  // naturally, and collects both DOM rows and intercepted API responses.
   const bridge = window.AndroidReelWrapped;
-  if (bridge?.startFollowListsScan) {
+  const launchScanner =
+    mode === 'interactive'
+      ? bridge?.startFollowListsInteractiveScan || bridge?.startFollowListsScan
+      : bridge?.startFollowListsScan;
+  if (launchScanner) {
     let raw = '';
     try {
       raw = await invokeBridgeAsync(
-        (reqId) => bridge.startFollowListsScan!(reqId, pk),
-        190_000
+        (reqId) => launchScanner.call(bridge, reqId, pk, cleanUsername),
+        mode === 'interactive' ? 300_000 : 190_000
       );
     } catch {
       raw = '';

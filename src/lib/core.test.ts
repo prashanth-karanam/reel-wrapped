@@ -48,7 +48,12 @@ import { buildFriendsFromDirectInbox, friendNeedsDeepScan } from './directInboxP
 import { parseHtmlExportDate, parseInstagramHtmlExport } from './htmlExportParser';
 import { mergeLegacyItems } from './vaultDb';
 import { buildFollowCheck, mergeFollowUsers } from './followCheck';
-import { parseUpdateManifest } from './update';
+import {
+  compareVersionNames,
+  parseLatestReleasePayload,
+  parseNativeUpdatePayload,
+  parseUpdateManifest,
+} from './update';
 
 test('decodeIgMojibake decodes Latin-1 UTF-8 sequences and leaves normal Unicode intact', () => {
   assert.equal(decodeIgMojibake('\u00f0\u009f\u0092\u0080'), '💀');
@@ -1068,4 +1073,50 @@ test('extractFollowListsFromUnzipped parses JSON and HTML followers/following fi
   });
   assert.deepEqual(lists.followers.map((u) => u.username), ['@alice']);
   assert.deepEqual(lists.following.map((u) => u.username), ['@alice', '@bob']);
+});
+
+test('compareVersionNames and parseLatestReleasePayload detect GitHub release updates accurately', () => {
+  assert.equal(compareVersionNames('2.8.6', '2.8.5'), 1);
+  assert.equal(compareVersionNames('2.8.5', '2.8.5'), 0);
+  assert.equal(compareVersionNames('2.8.4', '2.8.5'), -1);
+
+  const rel = parseLatestReleasePayload(
+    {
+      tag_name: 'v2.8.7',
+      body: 'Fix follow check page scraping\n\nversionCode: 17',
+      assets: [
+        { name: 'instaone.apk', browser_download_url: 'https://example.com/instaone.apk' },
+        { name: 'instaone-v2.8.7.apk', browser_download_url: 'https://example.com/instaone-v2.8.7.apk' },
+      ],
+    },
+    16,
+    '2.8.6'
+  );
+  assert.ok(rel);
+  assert.equal(rel!.versionCode, 17);
+  assert.equal(rel!.versionName, '2.8.7');
+  assert.equal(rel!.url, 'https://example.com/instaone-v2.8.7.apk');
+
+  const noCodeRel = parseNativeUpdatePayload(
+    JSON.stringify({
+      tag_name: 'v2.8.7',
+      body: 'Update via semver fallback',
+      assets: [{ name: 'instaone.apk', browser_download_url: 'https://example.com/instaone.apk' }],
+    }),
+    16,
+    '2.8.6'
+  );
+  assert.ok(noCodeRel);
+  assert.equal(noCodeRel!.versionName, '2.8.7');
+  assert.equal(
+    parseNativeUpdatePayload(
+      JSON.stringify({
+        tag_name: 'v2.8.6',
+        assets: [{ name: 'instaone.apk', browser_download_url: 'https://example.com/instaone.apk' }],
+      }),
+      16,
+      '2.8.6'
+    ),
+    null
+  );
 });

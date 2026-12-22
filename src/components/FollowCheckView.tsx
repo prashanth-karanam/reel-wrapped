@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ExternalLink, RefreshCw, Search, Users } from 'lucide-react';
+import { ExternalLink, Globe, RefreshCw, Search, Users } from 'lucide-react';
 import type { FollowUser } from '../types/reel';
 import { buildFollowCheck } from '../lib/followCheck';
 
@@ -7,6 +7,7 @@ interface FollowCheckViewProps {
   followers: FollowUser[];
   following: FollowUser[];
   onRefresh?: () => void;
+  onOpenPage?: () => void;
   isRefreshing?: boolean;
   error?: string | null;
 }
@@ -17,6 +18,7 @@ export function FollowCheckView({
   followers,
   following,
   onRefresh,
+  onOpenPage,
   isRefreshing,
   error,
 }: FollowCheckViewProps) {
@@ -44,7 +46,7 @@ export function FollowCheckView({
           <h3 className="font-display font-extrabold text-slate-900 text-base">Follow check</h3>
           <p className="text-sm text-slate-600">
             {isRefreshing
-              ? 'Loading your followers and following lists from Instagram...'
+              ? 'Loading your followers and following from Instagram...'
               : partialLoaded
               ? `Loaded ${followers.length.toLocaleString()} followers and ${following.length.toLocaleString()} following. Both lists are needed to compare.`
               : 'Need both followers and following lists. Sign in and run the check.'}
@@ -55,17 +57,30 @@ export function FollowCheckView({
             {error}
           </p>
         )}
-        {onRefresh && (
-          <div>
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={isRefreshing}
-              className="px-4 py-2.5 rounded-xl brand-gradient text-white text-xs font-semibold inline-flex items-center gap-2 hover:opacity-95 disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>{isRefreshing ? 'Checking...' : partialLoaded || error ? 'Retry follow check' : 'Run follow check'}</span>
-            </button>
+        {(onRefresh || onOpenPage) && (
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                disabled={isRefreshing}
+                className="px-4 py-2.5 rounded-xl brand-gradient text-white text-xs font-semibold inline-flex items-center gap-2 hover:opacity-95 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                <span>{isRefreshing ? 'Checking...' : partialLoaded || error ? 'Retry follow check' : 'Run follow check'}</span>
+              </button>
+            )}
+            {onOpenPage && (
+              <button
+                type="button"
+                onClick={onOpenPage}
+                disabled={isRefreshing}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-rose-500" />
+                <span>Open Instagram page</span>
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -93,15 +108,30 @@ export function FollowCheckView({
               </p>
             </div>
           </div>
-          {onRefresh && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              disabled={isRefreshing}
-              className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
-            >
-              {isRefreshing ? 'Checking...' : 'Refresh'}
-            </button>
+          {(onRefresh || onOpenPage) && (
+            <div className="flex items-center gap-2">
+              {onOpenPage && (
+                <button
+                  type="button"
+                  onClick={onOpenPage}
+                  disabled={isRefreshing}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Open IG page</span>
+                </button>
+              )}
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  disabled={isRefreshing}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  {isRefreshing ? 'Checking...' : 'Refresh'}
+                </button>
+              )}
+            </div>
           )}
         </div>
 

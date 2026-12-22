@@ -118,10 +118,13 @@ jobs:
       - name: Publish GitHub Release with direct APK links
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ steps.version.outputs.commit_msg }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
-          TAG="v${{ steps.version.outputs.version_name }}"
-          TITLE="InstaOne v${{ steps.version.outputs.version_name }}"
-          NOTES="${{ steps.version.outputs.commit_msg }}"
+          TAG="v${VERSION_NAME}"
+          TITLE="InstaOne v${VERSION_NAME}"
+          NOTES=$(printf '%s\n\nversionCode: %s' "$COMMIT_MSG" "$VERSION_CODE")
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/*.apk --clobber
           else
