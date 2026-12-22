@@ -1,13 +1,13 @@
 {
-  "versionCode": 11,
-  "versionName": "2.8.1",
-  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.1/instaone-v2.8.1.apk",
+  "versionCode": 12,
+  "versionName": "2.8.2",
+  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.2/instaone-v2.8.2.apk",
   "latestApkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk",
-  "message": "InstaOne v2.8.1: Fix follow check, emoji reactions, in-app Spectator, and GitHub auto-update",
+  "message": "InstaOne v2.8.2: Point README APK links to prashanth-karanam/reel-wrapped releases",
   "notes": [
+    "Point README APK links to prashanth-karanam/reel-wrapped releases",
+    "chore: publish update.json for v2.8.1 [skip ci]",
     "Fix follow check, emoji reactions, in-app Spectator, and GitHub auto-update",
-    "Add Play tab with XP, Today's Info, Reel Slot, and watch history fixes",
-    "Show all Top highlights counts, watch history, ranges and background use",
-    "Fix Top highlights on login scans and bump to v2.8"
+    "Add Play tab with XP, Today's Info, Reel Slot, and watch history fixes"
   ]
 }
