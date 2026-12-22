@@ -1,13 +1,13 @@
 {
-  "versionCode": 23,
-  "versionName": "2.8.9",
-  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.9/instaone-v2.8.9.apk",
+  "versionCode": 25,
+  "versionName": "2.8.10",
+  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.10/instaone-v2.8.10.apk",
   "latestApkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk",
-  "message": "InstaOne v2.8.9: Fix tablet bottom navigation and Follow Check pagination/warnings",
+  "message": "InstaOne v2.8.10: Show live Follow Check progress stepper and fix web_profile_info 429 abort",
   "notes": [
+    "Show live Follow Check progress stepper and fix web_profile_info 429 abort",
+    "chore: publish update.json for v2.8.9 [skip ci]",
     "Fix tablet bottom navigation and Follow Check pagination/warnings",
-    "chore: publish update.json for v2.8.8 [skip ci]",
-    "Simplify mobile bottom tabs to 4 labeled items with a More menu",
-    "chore: publish update.json for v2.8.7 [skip ci]"
+    "chore: publish update.json for v2.8.8 [skip ci]"
   ]
 }
