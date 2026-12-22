@@ -200,10 +200,19 @@ public class MainActivity extends Activity {
     }
 
     private long lastUpdateCheckMs = 0L;
+    private File pendingInstallApk = null;
+    private final AtomicBoolean updateDownloadRunning = new AtomicBoolean(false);
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingInstallApk != null && pendingInstallApk.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                File toInstall = pendingInstallApk;
+                pendingInstallApk = null;
+                launchApkInstaller(toInstall);
+            }
+        }
         long now = System.currentTimeMillis();
         if (lastUpdateCheckMs == 0L || now - lastUpdateCheckMs > 60 * 1000L) {
             checkForAppUpdate();
@@ -261,6 +270,129 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception ignored) {
         }
+    }
+
+    private void emitUpdateProgress(String status, int progress, String message) {
+        if (mainWebView == null) return;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("status", status);
+            obj.put("progress", progress);
+            if (message != null && !message.isEmpty()) obj.put("message", message);
+            String js = "window.__onAndroidUpdateProgress && window.__onAndroidUpdateProgress("
+                    + JSONObject.quote(obj.toString()) + ");";
+            mainWebView.post(() -> mainWebView.evaluateJavascript(js, null));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) {
+            emitUpdateProgress("error", 0, "Downloaded APK file is missing.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile;
+            emitUpdateProgress("permission_required", 100,
+                    "Allow InstaOne to install unknown apps, then come back to continue.");
+            try {
+                Intent permIntent = new Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())
+                );
+                permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(permIntent);
+            } catch (Exception e) {
+                emitUpdateProgress("error", 0, "Enable 'Install unknown apps' for InstaOne in Settings.");
+            }
+            return;
+        }
+        try {
+            Uri contentUri = Uri.parse("content://" + getPackageName() + ".apkprovider/" + ApkFileProvider.UPDATE_FILE_NAME);
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(installIntent);
+            emitUpdateProgress("installing", 100, "Installer opened. Tap Update to finish.");
+        } catch (Exception e) {
+            emitUpdateProgress("error", 0, "Could not open installer: " + e.getMessage());
+        }
+    }
+
+    private void startUpdateDownload(String apkUrl) {
+        if (apkUrl == null || !apkUrl.startsWith("https://")) {
+            emitUpdateProgress("error", 0, "Invalid update URL.");
+            return;
+        }
+        if (!updateDownloadRunning.compareAndSet(false, true)) return;
+        emitUpdateProgress("downloading", 0, "Connecting to GitHub...");
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String currentUrl = apkUrl;
+                for (int hop = 0; hop < 6; hop++) {
+                    URL u = new URL(currentUrl);
+                    conn = (HttpURLConnection) u.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setRequestProperty("User-Agent", "InstaOne-Updater");
+                    int code = conn.getResponseCode();
+                    if (code >= 300 && code < 400) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (loc == null || loc.isEmpty()) throw new Exception("Empty redirect");
+                        currentUrl = new URL(u, loc).toString();
+                        continue;
+                    }
+                    if (code >= 400) {
+                        throw new Exception("HTTP " + code);
+                    }
+                    break;
+                }
+                if (conn == null) throw new Exception("Download failed");
+
+                long totalBytes = conn.getContentLengthLong();
+                File dir = new File(getCacheDir(), "updates");
+                if (!dir.exists()) dir.mkdirs();
+                File tempFile = new File(dir, ApkFileProvider.UPDATE_FILE_NAME + ".part");
+                File finalFile = new File(dir, ApkFileProvider.UPDATE_FILE_NAME);
+                if (tempFile.exists()) tempFile.delete();
+
+                long downloaded = 0L;
+                int lastPct = -1;
+                byte[] buf = new byte[16384];
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(tempFile)) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        downloaded += n;
+                        if (totalBytes > 0) {
+                            int pct = (int) Math.min(99, (downloaded * 100L) / totalBytes);
+                            if (pct != lastPct && (pct % 4 == 0 || pct >= 98)) {
+                                lastPct = pct;
+                                emitUpdateProgress("downloading", pct, "Downloading update (" + pct + "%)...");
+                            }
+                        }
+                    }
+                }
+                if (downloaded < 100_000L) {
+                    throw new Exception("Downloaded file too small");
+                }
+                if (finalFile.exists()) finalFile.delete();
+                if (!tempFile.renameTo(finalFile)) {
+                    throw new Exception("Could not save update file");
+                }
+                runOnUiThread(() -> launchApkInstaller(finalFile));
+            } catch (Exception e) {
+                emitUpdateProgress("error", 0, e.getMessage() != null ? e.getMessage() : "Download failed.");
+            } finally {
+                if (conn != null) conn.disconnect();
+                updateDownloadRunning.set(false);
+            }
+        }).start();
     }
 
     @Override
@@ -1255,6 +1387,14 @@ public class MainActivity extends Activity {
             String trimmed = url.trim();
             if (!trimmed.startsWith("https://")) return;
             runOnUiThread(() -> openUrl(trimmed));
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String apkUrl) {
+            if (apkUrl == null) return;
+            String trimmed = apkUrl.trim();
+            if (!trimmed.startsWith("https://")) return;
+            startUpdateDownload(trimmed);
         }
 
         @JavascriptInterface

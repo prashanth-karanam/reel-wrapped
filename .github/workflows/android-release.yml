@@ -40,10 +40,12 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ANDROID_DEBUG_KEYSTORE_B64 secret is missing!"
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > android/ci-debug.keystore
+          keytool -list -keystore android/ci-debug.keystore -storepass android -alias androiddebugkey | grep -i "SHA256"
 
       - name: Compute next version and patch manifests
         id: version
@@ -102,6 +104,10 @@ jobs:
           fi
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i "SHA-256"
+          fi
 
       - name: Prepare APK artifacts
         run: |

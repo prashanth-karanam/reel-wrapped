@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Check, Copy, Download, ExternalLink, Sparkles, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Copy, Download, ExternalLink, Loader2, Sparkles, X } from 'lucide-react';
 import type { UpdateInfo } from '../lib/update';
 import { APP_NAME, APP_VERSION_NAME } from '../version';
 
@@ -9,6 +9,12 @@ interface UpdateNoticeProps {
   dismissed: boolean;
   onDismiss: () => void;
   onOpenBubble: () => void;
+}
+
+interface UpdateProgressState {
+  status: 'idle' | 'downloading' | 'permission_required' | 'installing' | 'error';
+  progress: number;
+  message?: string;
 }
 
 function openDirectApkUrl(url: string): void {
@@ -29,10 +35,39 @@ function openDirectApkUrl(url: string): void {
 
 /**
  * In-app update popup. Appears as soon as the GitHub update manifest reports
- * a higher version than this build and offers a direct APK download link.
+ * a higher version than this build and downloads + triggers install on Android.
  */
 export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: UpdateNoticeProps) {
   const [copied, setCopied] = useState(false);
+  const [installState, setInstallState] = useState<UpdateProgressState>({
+    status: 'idle',
+    progress: 0,
+  });
+
+  const canAutoInstall = Boolean((window as any)?.AndroidReelWrapped?.downloadAndInstallUpdate);
+
+  useEffect(() => {
+    setInstallState({ status: 'idle', progress: 0 });
+  }, [info?.versionCode]);
+
+  useEffect(() => {
+    const w = window as any;
+    w.__onAndroidUpdateProgress = (payloadJson: string) => {
+      try {
+        const parsed = JSON.parse(payloadJson || '{}');
+        setInstallState({
+          status: parsed.status || 'idle',
+          progress: Number(parsed.progress || 0),
+          message: parsed.message ? String(parsed.message) : undefined,
+        });
+      } catch {
+        // ignore malformed progress
+      }
+    };
+    return () => {
+      delete w.__onAndroidUpdateProgress;
+    };
+  }, []);
 
   if (!info) return null;
 
@@ -49,7 +84,17 @@ export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: Updat
     );
   }
 
-  const openUpdate = () => {
+  const startInstall = () => {
+    const bridge = (window as any)?.AndroidReelWrapped;
+    if (bridge?.downloadAndInstallUpdate) {
+      setInstallState({ status: 'downloading', progress: 0, message: 'Starting download...' });
+      try {
+        bridge.downloadAndInstallUpdate(info.url);
+        return;
+      } catch {
+        // fall through to browser link
+      }
+    }
     openDirectApkUrl(info.url);
     onDismiss();
   };
@@ -63,6 +108,8 @@ export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: Updat
       // ignore clipboard restrictions
     }
   };
+
+  const isBusy = installState.status === 'downloading';
 
   return (
     <div
@@ -114,6 +161,25 @@ export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: Updat
           </ul>
         )}
 
+        {installState.status !== 'idle' && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-slate-800">
+              <span>{installState.message || 'Preparing update...'}</span>
+              {installState.status === 'downloading' && (
+                <span className="font-mono text-rose-600">{installState.progress}%</span>
+              )}
+            </div>
+            {installState.status === 'downloading' && (
+              <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className="h-full brand-gradient transition-all duration-150"
+                  style={{ width: `${Math.max(4, installState.progress)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-slate-600">Direct APK link</span>
@@ -146,11 +212,18 @@ export function UpdateNotice({ info, dismissed, onDismiss, onOpenBubble }: Updat
         <div className="space-y-2">
           <button
             type="button"
-            onClick={openUpdate}
-            className="w-full py-2.5 px-4 rounded-xl brand-gradient text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.99] transition-all cursor-pointer"
+            disabled={isBusy}
+            onClick={startInstall}
+            className="w-full py-2.5 px-4 rounded-xl brand-gradient text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.99] disabled:opacity-60 transition-all cursor-pointer"
           >
-            <Download className="w-4 h-4" />
-            <span>Download {APP_NAME} v{info.versionName} APK</span>
+            {isBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+            <span>
+              {isBusy
+                ? `Downloading (${installState.progress}%)...`
+                : canAutoInstall
+                ? `Update & install v${info.versionName}`
+                : `Download ${APP_NAME} v${info.versionName} APK`}
+            </span>
           </button>
           <button
             type="button"

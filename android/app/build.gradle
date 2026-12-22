@@ -14,7 +14,22 @@ android {
         versionName '2.8.2'
     }
 
+    signingConfigs {
+        debug {
+            def ciKeystore = rootProject.file('ci-debug.keystore')
+            if (ciKeystore.exists()) {
+                storeFile ciKeystore
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
         }
