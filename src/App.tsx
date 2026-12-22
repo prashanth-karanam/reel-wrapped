@@ -19,6 +19,7 @@ import type {
   AccountVault,
   AiDossierAnalysis,
   FilterType,
+  FollowCheckProgress,
   FollowUser,
   FriendDossier,
   HighlightRangeSelection,
@@ -202,6 +203,7 @@ export default function App() {
   const [feedError, setFeedError] = useState<string | null>(null);
   const [isScanningComments, setIsScanningComments] = useState(false);
   const [isFetchingFollows, setIsFetchingFollows] = useState(false);
+  const [followProgress, setFollowProgress] = useState<FollowCheckProgress | null>(null);
   const [followError, setFollowError] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [sessionIssue, setSessionIssue] = useState<string | null>(null);
@@ -762,10 +764,50 @@ export default function App() {
         .catch(() => {});
     };
 
+    setFollowProgress({
+      stage: 'opening',
+      detail: opts.viewerUsername
+        ? `Opening @${opts.viewerUsername.replace(/^@/, '')}'s Instagram profile…`
+        : 'Opening your Instagram profile…',
+      followersLoaded: 0,
+      followingLoaded: 0,
+      page: 0,
+    });
+
     const res = await androidFetchFollowLists(
       cookie,
       '',
       (partial) => {
+        const fCount = typeof partial.followersLoaded === 'number' ? partial.followersLoaded : partial.followers.length;
+        const gCount = typeof partial.followingLoaded === 'number' ? partial.followingLoaded : partial.following.length;
+        const rawPhase = partial.phase || '';
+        const stage: FollowCheckProgress['stage'] =
+          rawPhase === 'comparing'
+            ? 'comparing'
+            : rawPhase === 'following'
+            ? 'following'
+            : rawPhase === 'followers'
+            ? 'followers'
+            : 'opening';
+        const fallbackDetail =
+          stage === 'comparing'
+            ? `Comparing ${fCount.toLocaleString()} followers vs ${gCount.toLocaleString()} following…`
+            : stage === 'following'
+            ? `Loading following (${gCount.toLocaleString()}${partial.expectedFollowing ? ` / ${partial.expectedFollowing.toLocaleString()}` : ''})…`
+            : stage === 'followers'
+            ? `Loading followers (${fCount.toLocaleString()}${partial.expectedFollowers ? ` / ${partial.expectedFollowers.toLocaleString()}` : ''})…`
+            : 'Opening your Instagram profile…';
+        setFollowProgress((prev) => ({
+          stage,
+          detail: partial.note || fallbackDetail,
+          followersLoaded: fCount,
+          followingLoaded: gCount,
+          expectedFollowers: partial.expectedFollowers || prev?.expectedFollowers,
+          expectedFollowing: partial.expectedFollowing || prev?.expectedFollowing,
+          followersComplete: partial.followersComplete,
+          followingComplete: partial.followingComplete,
+          page: partial.page,
+        }));
         if (partial.followers.length === 0 && partial.following.length === 0) return;
         apply(partial.followers, partial.following, {
           followersComplete: partial.followersComplete,
@@ -785,6 +827,22 @@ export default function App() {
 
     const gotAny = res.followers.length > 0 || res.following.length > 0;
     if (gotAny) {
+      setFollowProgress((prev) => ({
+        stage: 'comparing',
+        detail: `Comparing ${res.followers.length.toLocaleString()} followers vs ${res.following.length.toLocaleString()} following…`,
+        followersLoaded: res.followers.length,
+        followingLoaded: res.following.length,
+        expectedFollowers: res.expectedFollowers || prev?.expectedFollowers,
+        expectedFollowing: res.expectedFollowing || prev?.expectedFollowing,
+        followersComplete:
+          res.followers.length > 0
+            ? (typeof res.followersComplete === 'boolean' ? res.followersComplete : res.complete)
+            : false,
+        followingComplete:
+          res.following.length > 0
+            ? (typeof res.followingComplete === 'boolean' ? res.followingComplete : res.complete)
+            : false,
+      }));
       apply(res.followers, res.following, {
         followersComplete:
           res.followers.length > 0
@@ -799,6 +857,22 @@ export default function App() {
       }, true);
       await persistChain;
     }
+    setFollowProgress((prev) => ({
+      stage: res.error && !gotAny ? 'error' : 'done',
+      detail: res.error || `Compared ${res.followers.length.toLocaleString()} followers vs ${res.following.length.toLocaleString()} following.`,
+      followersLoaded: res.followers.length,
+      followingLoaded: res.following.length,
+      expectedFollowers: res.expectedFollowers || prev?.expectedFollowers,
+      expectedFollowing: res.expectedFollowing || prev?.expectedFollowing,
+      followersComplete:
+        res.followers.length > 0
+          ? (typeof res.followersComplete === 'boolean' ? res.followersComplete : res.complete)
+          : false,
+      followingComplete:
+        res.following.length > 0
+          ? (typeof res.followingComplete === 'boolean' ? res.followingComplete : res.complete)
+          : false,
+    }));
     return res;
   };
 
@@ -1642,6 +1716,7 @@ export default function App() {
                   followers={activeVault.followers || []}
                   following={activeVault.following || []}
                   meta={activeVault.followCheckMeta}
+                  progress={followProgress}
                   isRefreshing={isFetchingFollows}
                   error={followError}
                   onRefresh={() => void handleFetchFollows('auto')}

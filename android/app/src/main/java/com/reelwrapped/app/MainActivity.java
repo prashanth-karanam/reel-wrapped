@@ -2536,6 +2536,9 @@ public class MainActivity extends Activity {
     private volatile int followExpectedFollowing = 0;
     private volatile boolean followRateLimited = false;
     private volatile String followRateMessage = "";
+    private volatile String followStatusNote = "";
+    private volatile String followErrorMessage = "";
+    private volatile int followCurrentPage = 0;
     private final Map<String, JSONObject> followFollowersMap = new LinkedHashMap<>();
     private final Map<String, JSONObject> followFollowingMap = new LinkedHashMap<>();
 
@@ -2629,9 +2632,22 @@ public class MainActivity extends Activity {
     private void emitFollowPartialToMain() {
         if (followScanFinished || mainWebView == null) return;
         try {
+            int fc;
+            int gc;
+            synchronized (followFollowersMap) {
+                fc = followFollowersMap.size();
+            }
+            synchronized (followFollowingMap) {
+                gc = followFollowingMap.size();
+            }
             JSONObject obj = new JSONObject();
             obj.put("followers", mapValuesToArray(followFollowersMap));
             obj.put("following", mapValuesToArray(followFollowingMap));
+            obj.put("followersLoaded", fc);
+            obj.put("followingLoaded", gc);
+            obj.put("phase", followPhase != null ? followPhase : "followers");
+            obj.put("note", followStatusNote != null ? followStatusNote : "");
+            obj.put("page", followCurrentPage);
             obj.put("complete", followFollowersComplete && followFollowingComplete);
             obj.put("followersComplete", followFollowersComplete);
             obj.put("followingComplete", followFollowingComplete);
@@ -2726,6 +2742,11 @@ public class MainActivity extends Activity {
         followExpectedFollowing = 0;
         followRateLimited = false;
         followRateMessage = "";
+        followErrorMessage = "";
+        followCurrentPage = 0;
+        followStatusNote = cleanUser.isEmpty()
+                ? "Opening Instagram profile..."
+                : "Opening @" + cleanUser + "'s followers...";
         synchronized (followFollowersMap) {
             followFollowersMap.clear();
         }
@@ -2894,7 +2915,10 @@ public class MainActivity extends Activity {
                     followExpectedFollowing = followingCount;
                     changed = true;
                 }
-                if (changed) updateFollowDialogStatus(null);
+                if (changed) {
+                    emitFollowPartialToMain();
+                    updateFollowDialogStatus(null);
+                }
             }
 
             @JavascriptInterface
@@ -2909,7 +2933,20 @@ public class MainActivity extends Activity {
                     followExpectedFollowing = followingCount;
                     changed = true;
                 }
-                if (changed) updateFollowDialogStatus(null);
+                if (changed) {
+                    emitFollowPartialToMain();
+                    updateFollowDialogStatus(null);
+                }
+            }
+
+            @JavascriptInterface
+            public void reportProgress(String phase, String note, int page) {
+                if (settled.get() || followScanFinished) return;
+                if (phase != null && !phase.isEmpty()) followPhase = phase;
+                if (note != null && !note.isEmpty()) followStatusNote = note;
+                if (page >= 0) followCurrentPage = page;
+                emitFollowPartialToMain();
+                updateFollowDialogStatus(note);
             }
 
             @JavascriptInterface
@@ -2922,7 +2959,10 @@ public class MainActivity extends Activity {
                     if (!followUsername.equalsIgnoreCase(cleaned) || "resolve_user".equals(followPhase)) {
                         followUsername = cleaned;
                         followPhase = "followers";
-                        updateFollowDialogStatus(null);
+                        followCurrentPage = 0;
+                        followStatusNote = "Opening @" + cleaned + "'s followers...";
+                        emitFollowPartialToMain();
+                        updateFollowDialogStatus(followStatusNote);
                         webView.loadUrl("https://www.instagram.com/" + Uri.encode(cleaned) + "/followers/");
                     }
                 });
@@ -2940,6 +2980,9 @@ public class MainActivity extends Activity {
                     }
                     if ("followers".equals(kind)) {
                         followFollowersComplete = complete;
+                        if (message != null && !message.isEmpty() && followErrorMessage.isEmpty()) {
+                            followErrorMessage = message;
+                        }
                         if (rateLimited && followFollowersMap.isEmpty()) {
                             if (interactive) {
                                 followAutoScroll = false;
@@ -2956,7 +2999,10 @@ public class MainActivity extends Activity {
                         }
                         if (!"following".equals(followPhase)) {
                             followPhase = "following";
+                            followCurrentPage = 0;
+                            followStatusNote = "Followers done (" + followFollowersMap.size() + ") — opening following...";
                             followTransitioning = true;
+                            emitFollowPartialToMain();
                             updateFollowDialogStatus("Switching to Following...");
                             handler.postDelayed(() -> {
                                 if (settled.get() || followScanFinished || followWebView != webView) return;
@@ -2970,6 +3016,9 @@ public class MainActivity extends Activity {
                     }
                     if ("following".equals(kind)) {
                         followFollowingComplete = complete;
+                        if (message != null && !message.isEmpty() && followErrorMessage.isEmpty()) {
+                            followErrorMessage = message;
+                        }
                         boolean hasAny = !followFollowersMap.isEmpty() || !followFollowingMap.isEmpty();
                         if (interactive && (rateLimited || !hasAny)) {
                             followAutoScroll = false;
@@ -2979,11 +3028,16 @@ public class MainActivity extends Activity {
                                     : "Scroll to load, then tap Use lists");
                             return;
                         }
+                        followPhase = "comparing";
+                        followStatusNote = "Comparing " + followFollowersMap.size() + " followers vs " + followFollowingMap.size() + " following...";
+                        emitFollowPartialToMain();
                         settled.set(true);
                         followScanFinished = true;
                         String status = hasAny ? "ok" : (followRateLimited ? "rate_limited" : "error");
                         String finalMsg = followRateLimited ? followRateMessage
-                                : (!hasAny ? (message != null && !message.isEmpty() ? message : "Could not read followers or following from Instagram page.") : "");
+                                : (!followErrorMessage.isEmpty()
+                                        ? followErrorMessage
+                                        : (!hasAny ? "Could not read followers or following from Instagram page." : ""));
                         String payload = buildFollowFinalPayload(status, finalMsg);
                         if (interactive) {
                             updateFollowDialogStatus("Done!");
@@ -3102,6 +3156,7 @@ public class MainActivity extends Activity {
         }));
 
         handler.postDelayed(timeout, interactive ? 290000L : 180000L);
+        emitFollowPartialToMain();
         String startUrl = cleanUser.isEmpty()
                 ? "https://www.instagram.com/"
                 : "https://www.instagram.com/" + Uri.encode(cleanUser) + "/followers/";
@@ -3248,7 +3303,7 @@ public class MainActivity extends Activity {
                   return;
                 }
                 if (!text || typeof text !== 'string') return;
-                if (text.indexOf('Please wait a few minutes') >= 0 || text.indexOf('"rate_limit"') >= 0) {
+                if (text.indexOf('Please wait a few minutes') >= 0 && text.indexOf('"status"') >= 0) {
                   window.__rwFollowNet.rateLimited = true;
                   window.__rwFollowNet.rateMsg = 'Instagram asked to wait a few minutes before loading more.';
                 }
@@ -3530,11 +3585,8 @@ public class MainActivity extends Activity {
                     ? '/api/v1/users/web_profile_info/?username=' + encodeURIComponent(uname)
                     : '/api/v1/users/' + encodeURIComponent(pk) + '/info/';
                   var res = await fetch(url, { method: 'GET', credentials: 'include', headers: igApiHeaders(), __rwInternal: true });
-                  if (res.status === 429) {
-                    net.rateLimited = true;
-                    net.rateMsg = 'Instagram rate-limited this page (HTTP 429). Wait 2 minutes or tap Open IG page.';
-                    return;
-                  }
+                  // Never poison net.rateLimited from this optional profile-count lookup:
+                  // Instagram aggressively 429s web_profile_info even when friendships/ works.
                   if (!res.ok) return;
                   var json = await res.json();
                   var pu = (json && json.data && json.data.user) || (json && json.user) || null;
@@ -3738,6 +3790,10 @@ public class MainActivity extends Activity {
                 }
                 st.cursorAttempts[cursorKey] = attempts + 1;
                 st.cursorBusy = true;
+                var pageNum = (kind === 'following' ? (net.followingApiPages || 0) : (net.followersApiPages || 0)) + 1;
+                if (window.RWFollow && window.RWFollow.reportProgress) {
+                  try { window.RWFollow.reportProgress(kind, 'Loading ' + kind + ' (page ' + pageNum + ')...', pageNum); } catch (e) {}
+                }
                 try {
                   var qs = 'count=' + st.cursorPageSize + '&search_surface=follow_list_page';
                   if (maxId) qs += '&max_id=' + encodeURIComponent(maxId);
@@ -3759,7 +3815,7 @@ public class MainActivity extends Activity {
                   }
                   if (res.status === 429) {
                     net.rateLimited = true;
-                    net.rateMsg = 'Instagram rate-limited this page (HTTP 429). Wait 2 minutes or tap Open IG page.';
+                    net.rateMsg = 'Instagram rate-limited ' + kind + ' (HTTP 429) on page ' + pageNum + '. Wait 2 minutes or tap Open IG page.';
                     return;
                   }
                   if (res.status === 400 && st.cursorPageSize > 24) {
@@ -3773,14 +3829,14 @@ public class MainActivity extends Activity {
                     st.cursorNextAt = Date.now() + 1200;
                     if (st.cursorFails >= 3) {
                       st.cursorFailed = true;
-                      st.cursorErrorMsg = 'Instagram returned HTTP ' + res.status + ' while loading ' + kind + '.';
+                      st.cursorErrorMsg = 'Instagram returned HTTP ' + res.status + ' while loading ' + kind + ' (page ' + pageNum + ').';
                     }
                     return;
                   }
                   var txt = await res.text();
-                  if (txt.indexOf('Please wait a few minutes') >= 0 || txt.indexOf('"rate_limit"') >= 0) {
+                  if (txt.indexOf('Please wait a few minutes') >= 0 && txt.indexOf('"status"') >= 0) {
                     net.rateLimited = true;
-                    net.rateMsg = 'Instagram asked to wait a few minutes before loading more.';
+                    net.rateMsg = 'Instagram asked to wait a few minutes while loading ' + kind + ' (page ' + pageNum + ').';
                     return;
                   }
                   var json = null;
@@ -3790,10 +3846,13 @@ public class MainActivity extends Activity {
                     st.cursorNextAt = Date.now() + 1200;
                     if (st.cursorFails >= 3) {
                       st.cursorFailed = true;
-                      st.cursorErrorMsg = 'Instagram stopped returning ' + kind + ' pages.';
+                      var igMsg = (json && json.message) ? ' (' + String(json.message) + ')' : '';
+                      st.cursorErrorMsg = 'Instagram stopped returning ' + kind + ' pages' + igMsg + '.';
                     }
                     return;
                   }
+                  if (kind === 'following') net.followingApiPages = (net.followingApiPages || 0) + 1;
+                  else net.followersApiPages = (net.followersApiPages || 0) + 1;
                   st.cursorFails = 0;
                   if (maxId) st.cursorSeen[cursorKey] = 1;
                   if (window.__rwFollowPushUsers) window.__rwFollowPushUsers(kind, json.users);

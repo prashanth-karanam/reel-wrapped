@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, ExternalLink, Globe, RefreshCw, Search, Users } from 'lucide-react';
-import type { AccountVault, FollowUser } from '../types/reel';
+import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Loader2, RefreshCw, Search, Users } from 'lucide-react';
+import type { AccountVault, FollowCheckProgress, FollowUser } from '../types/reel';
 import { buildFollowCheck, evaluateFollowCheckStatus } from '../lib/followCheck';
 
 interface FollowCheckViewProps {
   followers: FollowUser[];
   following: FollowUser[];
   meta?: AccountVault['followCheckMeta'];
+  progress?: FollowCheckProgress | null;
   onRefresh?: () => void;
   onOpenPage?: () => void;
   isRefreshing?: boolean;
@@ -15,10 +16,128 @@ interface FollowCheckViewProps {
 
 type TabKey = 'notFollowingBack' | 'notFollowedBack' | 'mutuals';
 
+function LiveProgressPanel({
+  progress,
+  fallbackFollowers,
+  fallbackFollowing,
+  fallbackMeta,
+}: {
+  progress: FollowCheckProgress | null | undefined;
+  fallbackFollowers: number;
+  fallbackFollowing: number;
+  fallbackMeta?: AccountVault['followCheckMeta'];
+}) {
+  const stage = progress?.stage || 'opening';
+  const fLoaded = progress ? progress.followersLoaded : fallbackFollowers;
+  const gLoaded = progress ? progress.followingLoaded : fallbackFollowing;
+  const expF = progress?.expectedFollowers || fallbackMeta?.expectedFollowers || 0;
+  const expG = progress?.expectedFollowing || fallbackMeta?.expectedFollowing || 0;
+  const fDone = Boolean(progress?.followersComplete) || stage === 'following' || stage === 'comparing' || stage === 'done';
+  const gDone = Boolean(progress?.followingComplete) || stage === 'comparing' || stage === 'done';
+  const profileDone = stage !== 'opening';
+  const compareDone = stage === 'done';
+
+  const fPct = expF > 0 ? Math.min(100, Math.round((fLoaded / expF) * 100)) : fDone ? 100 : fLoaded > 0 ? 35 : 8;
+  const gPct = expG > 0 ? Math.min(100, Math.round((gLoaded / expG) * 100)) : gDone ? 100 : gLoaded > 0 ? 35 : stage === 'following' ? 10 : 0;
+
+  const steps: Array<{ key: string; label: string; done: boolean; active: boolean }> = [
+    { key: 'profile', label: 'Profile', done: profileDone, active: stage === 'opening' },
+    { key: 'followers', label: 'Followers', done: fDone && stage !== 'followers', active: stage === 'followers' },
+    { key: 'following', label: 'Following', done: gDone && stage !== 'following', active: stage === 'following' },
+    { key: 'compare', label: 'Comparing', done: compareDone, active: stage === 'comparing' },
+  ];
+
+  return (
+    <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 text-left space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Loader2 className="w-4 h-4 text-sky-600 animate-spin shrink-0" />
+          <span className="text-xs font-semibold text-sky-950 truncate">
+            {progress?.detail || 'Opening your Instagram profile…'}
+          </span>
+        </div>
+        {progress?.page && progress.page > 0 ? (
+          <span className="text-[10px] font-mono text-sky-700 bg-white border border-sky-200 rounded-full px-2 py-0.5 shrink-0">
+            page {progress.page}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="grid grid-cols-4 gap-1.5">
+        {steps.map((s) => (
+          <div
+            key={s.key}
+            className={`rounded-lg px-2 py-1.5 flex items-center gap-1.5 text-[11px] font-semibold border ${
+              s.done
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : s.active
+                ? 'bg-white border-sky-300 text-sky-900 shadow-xs'
+                : 'bg-white/50 border-slate-200 text-slate-400'
+            }`}
+          >
+            {s.done ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ) : s.active ? (
+              <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin shrink-0" />
+            ) : (
+              <span className="w-3 h-3 rounded-full border border-slate-300 shrink-0" />
+            )}
+            <span className="truncate">{s.label}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-700">Followers loaded</span>
+            <span className="font-mono text-slate-600 tabular-nums">
+              {fLoaded.toLocaleString()}
+              {expF > 0 ? ` / ${expF.toLocaleString()}` : ''}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white border border-sky-100 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                fDone && stage !== 'followers' ? 'bg-emerald-500' : 'bg-sky-500'
+              }`}
+              style={{ width: `${fPct}%` }}
+            />
+          </div>
+        </div>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-slate-700">Following loaded</span>
+            <span className="font-mono text-slate-600 tabular-nums">
+              {gLoaded.toLocaleString()}
+              {expG > 0 ? ` / ${expG.toLocaleString()}` : ''}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white border border-sky-100 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                gDone && stage !== 'following' ? 'bg-emerald-500' : 'bg-rose-500'
+              }`}
+              style={{ width: `${gPct}%` }}
+            />
+          </div>
+        </div>
+      </div>
+
+      <p className="text-[11px] text-sky-800/80">
+        {stage === 'comparing'
+          ? `Matching ${fLoaded.toLocaleString()} followers against ${gLoaded.toLocaleString()} following…`
+          : 'Counts update live as pages arrive. Non-follower differences are finalized once both lists finish.'}
+      </p>
+    </div>
+  );
+}
+
 export function FollowCheckView({
   followers,
   following,
   meta,
+  progress,
   onRefresh,
   onOpenPage,
   isRefreshing,
@@ -54,10 +173,27 @@ export function FollowCheckView({
               : 'Need both followers and following lists. Sign in and run the check.'}
           </p>
         </div>
+        {isRefreshing && (
+          <div className="max-w-lg mx-auto">
+            <LiveProgressPanel
+              progress={progress}
+              fallbackFollowers={followers.length}
+              fallbackFollowing={following.length}
+              fallbackMeta={meta}
+            />
+          </div>
+        )}
         {error && (
-          <p className="max-w-md mx-auto text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
-            {error}
-          </p>
+          <div className="max-w-md mx-auto text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 text-left space-y-1">
+            <div className="font-semibold">Follow check hit an issue</div>
+            <div>{error}</div>
+            {(progress?.stage || followers.length > 0 || following.length > 0) && (
+              <div className="text-[11px] text-rose-600/90 font-mono">
+                Loaded: {followers.length.toLocaleString()} followers · {following.length.toLocaleString()} following
+                {progress?.stage && progress.stage !== 'done' ? ` · stage: ${progress.stage}` : ''}
+              </div>
+            )}
+          </div>
         )}
         {(onRefresh || onOpenPage) && (
           <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -149,17 +285,29 @@ export function FollowCheckView({
         </div>
 
         {error && (
-          <p className="mt-3 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2">
-            {error}
-          </p>
+          <div className="mt-3 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5 space-y-1">
+            <div className="font-semibold">Follow check hit an issue</div>
+            <div>{error}</div>
+            {(progress?.stage || followers.length > 0 || following.length > 0) && (
+              <div className="text-[11px] text-rose-600/90 font-mono">
+                Loaded: {followers.length.toLocaleString()}
+                {meta?.expectedFollowers ? ` / ${meta.expectedFollowers.toLocaleString()}` : ''} followers ·{' '}
+                {following.length.toLocaleString()}
+                {meta?.expectedFollowing ? ` / ${meta.expectedFollowing.toLocaleString()}` : ''} following
+                {progress?.stage && progress.stage !== 'done' ? ` · stage: ${progress.stage}` : ''}
+              </div>
+            )}
+          </div>
         )}
 
         {isRefreshing && (
-          <div className="mt-3 flex items-start gap-2 text-xs text-sky-900 bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2.5">
-            <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 text-sky-600 animate-spin" />
-            <span>
-              Still loading your full followers &amp; following lists. Accounts may temporarily appear one-sided until both lists finish scanning.
-            </span>
+          <div className="mt-3">
+            <LiveProgressPanel
+              progress={progress}
+              fallbackFollowers={followers.length}
+              fallbackFollowing={following.length}
+              fallbackMeta={meta}
+            />
           </div>
         )}
 

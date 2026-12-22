@@ -1101,9 +1101,14 @@ export async function androidFetchDirectJsonAsync(
  * Fetches the signed-in user's followers and following lists from Instagram.
  * Best-effort and paginated; returns empty arrays on failure.
  */
-interface FollowListsPartial {
+export interface FollowListsPartial {
   followers: FollowUser[];
   following: FollowUser[];
+  followersLoaded?: number;
+  followingLoaded?: number;
+  phase?: string;
+  note?: string;
+  page?: number;
   complete: boolean;
   followersComplete?: boolean;
   followingComplete?: boolean;
@@ -1121,9 +1126,18 @@ function ensureFollowProgressReceiver(): void {
     if (!followProgressSink) return;
     try {
       const parsed = JSON.parse(payloadJson || '{}');
+      const followers = Array.isArray(parsed?.followers) ? parsed.followers : [];
+      const following = Array.isArray(parsed?.following) ? parsed.following : [];
       followProgressSink({
-        followers: Array.isArray(parsed?.followers) ? parsed.followers : [],
-        following: Array.isArray(parsed?.following) ? parsed.following : [],
+        followers,
+        following,
+        followersLoaded:
+          typeof parsed?.followersLoaded === 'number' ? parsed.followersLoaded : followers.length,
+        followingLoaded:
+          typeof parsed?.followingLoaded === 'number' ? parsed.followingLoaded : following.length,
+        phase: typeof parsed?.phase === 'string' ? parsed.phase : undefined,
+        note: typeof parsed?.note === 'string' ? parsed.note : undefined,
+        page: typeof parsed?.page === 'number' ? parsed.page : undefined,
         complete: Boolean(parsed?.complete),
         followersComplete:
           typeof parsed?.followersComplete === 'boolean' ? parsed.followersComplete : undefined,

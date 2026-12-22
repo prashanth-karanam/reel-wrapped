@@ -1,8 +1,8 @@
 /** App identity shared by the web UI, the Android shell and the update popup. */
 
 export const APP_NAME = 'InstaOne';
-export const APP_VERSION_NAME = '2.8.9';
-export const APP_VERSION_CODE = 22;
+export const APP_VERSION_NAME = '2.8.10';
+export const APP_VERSION_CODE = 24;
 
 /** Community invite shown in the app header and welcome screen. */
 export const DISCORD_URL = 'https://discord.gg/ZtuZnmYm';

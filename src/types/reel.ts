@@ -317,6 +317,18 @@ export interface FollowUser {
   pk?: string;
 }
 
+export interface FollowCheckProgress {
+  stage: 'opening' | 'followers' | 'following' | 'comparing' | 'done' | 'error';
+  detail: string;
+  followersLoaded: number;
+  followingLoaded: number;
+  expectedFollowers?: number;
+  expectedFollowing?: number;
+  followersComplete?: boolean;
+  followingComplete?: boolean;
+  page?: number;
+}
+
 export interface GlobalStats {
   totalReels: number;
   totalMessages: number;
