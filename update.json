@@ -1,13 +1,13 @@
 {
-  "versionCode": 21,
-  "versionName": "2.8.8",
-  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.8/instaone-v2.8.8.apk",
+  "versionCode": 23,
+  "versionName": "2.8.9",
+  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.9/instaone-v2.8.9.apk",
   "latestApkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk",
-  "message": "InstaOne v2.8.8: Simplify mobile bottom tabs to 4 labeled items with a More menu",
+  "message": "InstaOne v2.8.9: Fix tablet bottom navigation and Follow Check pagination/warnings",
   "notes": [
+    "Fix tablet bottom navigation and Follow Check pagination/warnings",
+    "chore: publish update.json for v2.8.8 [skip ci]",
     "Simplify mobile bottom tabs to 4 labeled items with a More menu",
-    "chore: publish update.json for v2.8.7 [skip ci]",
-    "Eliminate fake Follow Check rows and finish full cursor pagination",
-    "chore: publish update.json for v2.8.6 [skip ci]"
+    "chore: publish update.json for v2.8.7 [skip ci]"
   ]
 }
