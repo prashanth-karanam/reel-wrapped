@@ -10,8 +10,8 @@ android {
         applicationId 'com.reelwrapped.app'
         minSdk 24
         targetSdk 35
-        versionCode 18
-        versionName '2.8.7'
+        versionCode 20
+        versionName '2.8.8'
     }
 
     signingConfigs {

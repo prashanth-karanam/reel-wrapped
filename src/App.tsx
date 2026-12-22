@@ -7,6 +7,7 @@ import {
   Gamepad2,
   HelpCircle,
   Image as ImageIcon,
+  LayoutGrid,
   LogIn,
   RefreshCw,
   Rss,
@@ -194,6 +195,7 @@ export default function App() {
   const [isWrappedOpen, setIsWrappedOpen] = useState(false);
   const [isAccountsOpen, setIsAccountsOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
+  const [isMoreTabsOpen, setIsMoreTabsOpen] = useState(false);
   const [isScanningReels, setIsScanningReels] = useState(false);
   const [scanStatusText, setScanStatusText] = useState<string | null>(null);
   const [isScanningFeed, setIsScanningFeed] = useState(false);
@@ -1343,6 +1345,25 @@ export default function App() {
     { id: 'story', label: 'Story Card', icon: ImageIcon },
   ];
 
+  const mobilePrimaryTabs: Array<{ id: AppTab; label: string; icon: typeof Trophy }> = [
+    { id: 'leaderboard', label: 'Home', icon: Trophy },
+    { id: 'follow', label: 'Follows', icon: Users },
+    { id: 'play', label: 'Play', icon: Gamepad2 },
+  ];
+
+  const mobileMoreTabs: Array<{ id: AppTab; label: string; shortLabel: string; hint: string; icon: typeof Trophy }> = [
+    { id: 'dossier', label: 'Dossier', shortLabel: 'Dossier', hint: 'Friend stats & AI roast', icon: BarChart3 },
+    { id: 'ghost', label: 'Ghost Radar', shortLabel: 'Radar', hint: 'Watch & inspect reels', icon: Eye },
+    { id: 'feed', label: 'Feed Check', shortLabel: 'Feed', hint: 'Feed & comment score', icon: Rss },
+    { id: 'story', label: 'Story Card', shortLabel: 'Story', hint: '1080×1920 share card', icon: ImageIcon },
+  ];
+
+  const activeMoreTab = mobileMoreTabs.find((t) => t.id === activeTab) || null;
+  const selectTab = (tab: AppTab) => {
+    setActiveTab(tab);
+    setIsMoreTabsOpen(false);
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Top Bar (3-zone contract: Wordmark — Nav — 1 Primary Action) */}
@@ -1495,7 +1516,30 @@ export default function App() {
             </aside>
 
             {/* Primary Content Viewport */}
-            <div key={activeTab} className="anim-view md:col-span-9 lg:col-span-9 min-w-0">
+            <div key={activeTab} className="anim-view md:col-span-9 lg:col-span-9 min-w-0 space-y-3">
+              {activeMoreTab && (
+                <div className="md:hidden flex flex-wrap items-center gap-1.5">
+                  {mobileMoreTabs.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => selectTab(item.id)}
+                        className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               {activeTab === 'leaderboard' && (
                 <LeaderboardView
                   allFriends={friends}
@@ -1613,33 +1657,90 @@ export default function App() {
         <SiteFooter />
       </main>
 
-      {/* Mobile Bottom Nav (compact <= 15% height) */}
+      {/* Mobile Bottom Nav (4 clean labeled tabs + More sheet) */}
+      {activeVault && isMoreTabsOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-30 bg-slate-950/30 backdrop-blur-[1px]"
+          onClick={() => setIsMoreTabsOpen(false)}
+        >
+          <div
+            role="menu"
+            aria-label="More views"
+            onClick={(e) => e.stopPropagation()}
+            style={{ bottom: 'calc(4.5rem + env(safe-area-inset-bottom, 0px))' }}
+            className="anim-pop fixed left-3 right-3 bg-white border border-slate-200 rounded-2xl p-3 shadow-2xl grid grid-cols-2 gap-2"
+          >
+            {mobileMoreTabs.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => selectTab(item.id)}
+                  className={`p-3 rounded-xl border text-left flex items-start gap-2.5 transition-colors cursor-pointer ${
+                    active
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-slate-100 bg-slate-50/70 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <span
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      active ? 'bg-rose-600 text-white' : 'bg-white text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-xs font-bold leading-tight">{item.label}</span>
+                    <span className="block text-[10px] text-slate-500 mt-0.5 leading-snug">{item.hint}</span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {activeVault && (
         <nav
           aria-label="Mobile navigation"
           data-tour="tabs"
-          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-1 py-1.5 grid grid-cols-7 gap-0.5"
+          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-2 py-1.5 grid grid-cols-4 gap-1"
         >
-          {navItems.map((item) => {
+          {mobilePrimaryTabs.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 aria-label={item.label}
                 aria-current={active ? 'page' : undefined}
-                className={`py-1.5 px-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-                  active ? 'text-rose-600 bg-rose-50' : 'text-slate-500'
+                className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  active ? 'text-rose-600 bg-rose-50' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                {/* Only the active tab carries a label, which keeps the bar quiet. */}
-                {active && <span className="leading-tight">{item.label}</span>}
+                <span className="leading-tight">{item.label}</span>
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setIsMoreTabsOpen((open) => !open)}
+            aria-label="More views"
+            aria-expanded={isMoreTabsOpen}
+            aria-current={activeMoreTab ? 'page' : undefined}
+            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+              activeMoreTab || isMoreTabsOpen ? 'text-rose-600 bg-rose-50' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+            <span className="leading-tight">{activeMoreTab ? activeMoreTab.shortLabel : 'More'}</span>
+          </button>
         </nav>
       )}
 

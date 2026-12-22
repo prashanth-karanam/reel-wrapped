@@ -41,7 +41,7 @@ const STEPS: TutorialStep[] = [
   {
     target: '[data-tour="tabs"]',
     title: 'Everything else lives here',
-    body: 'Dossier is the numbers, Ghost Radar is the actual reels and messages, Feed Check scrolls your real feed and rates it, and Story Card turns any friend into a 1080×1920 export.',
+    body: 'Use Home, Follows, Play, and More at the bottom. Inside More you will find Dossier, Ghost Radar, Feed Check, and 1080×1920 Story Cards.',
   },
 ];
 
