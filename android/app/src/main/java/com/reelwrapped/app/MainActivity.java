@@ -1207,17 +1207,23 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void startFollowListsScan(String reqId, String viewerPk) {
-            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, "", false));
+            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, "", false, null));
         }
 
         @JavascriptInterface
         public void startFollowListsScan(String reqId, String viewerPk, String viewerUsername) {
-            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, viewerUsername, false));
+            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, viewerUsername, false, null));
         }
 
         @JavascriptInterface
         public void startFollowListsInteractiveScan(String reqId, String viewerPk, String viewerUsername) {
-            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, viewerUsername, true));
+            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, viewerUsername, true, null));
+        }
+
+        @JavascriptInterface
+        public void startFollowListsResumeScan(String reqId, String viewerPk, String viewerUsername,
+                                               String resumeJson, boolean interactive) {
+            runOnUiThread(() -> openFollowListsScan(reqId, viewerPk, viewerUsername, interactive, resumeJson));
         }
 
         @JavascriptInterface
@@ -2539,6 +2545,9 @@ public class MainActivity extends Activity {
     private volatile String followStatusNote = "";
     private volatile String followErrorMessage = "";
     private volatile int followCurrentPage = 0;
+    private volatile String followFollowersNextMaxId = "";
+    private volatile String followFollowingNextMaxId = "";
+    private volatile long lastFollowEmitMs = 0L;
     private final Map<String, JSONObject> followFollowersMap = new LinkedHashMap<>();
     private final Map<String, JSONObject> followFollowingMap = new LinkedHashMap<>();
 
@@ -2624,13 +2633,20 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         if (changed) {
-            emitFollowPartialToMain();
+            emitFollowPartialToMain(false);
             updateFollowDialogStatus(null);
         }
     }
 
     private void emitFollowPartialToMain() {
+        emitFollowPartialToMain(true);
+    }
+
+    private void emitFollowPartialToMain(boolean force) {
         if (followScanFinished || mainWebView == null) return;
+        long now = System.currentTimeMillis();
+        if (!force && (now - lastFollowEmitMs) < 250L) return;
+        lastFollowEmitMs = now;
         try {
             int fc;
             int gc;
@@ -2651,6 +2667,8 @@ public class MainActivity extends Activity {
             obj.put("complete", followFollowersComplete && followFollowingComplete);
             obj.put("followersComplete", followFollowersComplete);
             obj.put("followingComplete", followFollowingComplete);
+            obj.put("followersNextMaxId", followFollowersNextMaxId != null ? followFollowersNextMaxId : "");
+            obj.put("followingNextMaxId", followFollowingNextMaxId != null ? followFollowingNextMaxId : "");
             if (followExpectedFollowers > 0) obj.put("expectedFollowers", followExpectedFollowers);
             if (followExpectedFollowing > 0) obj.put("expectedFollowing", followExpectedFollowing);
             String js = "window.__onFollowProgress && window.__onFollowProgress("
@@ -2695,6 +2713,8 @@ public class MainActivity extends Activity {
             obj.put("complete", followFollowersComplete && followFollowingComplete && !followRateLimited);
             obj.put("followersComplete", followFollowersComplete && !followRateLimited);
             obj.put("followingComplete", followFollowingComplete && !followRateLimited);
+            obj.put("followersNextMaxId", followFollowersNextMaxId != null ? followFollowersNextMaxId : "");
+            obj.put("followingNextMaxId", followFollowingNextMaxId != null ? followFollowingNextMaxId : "");
             if (followExpectedFollowers > 0) obj.put("expectedFollowers", followExpectedFollowers);
             if (followExpectedFollowing > 0) obj.put("expectedFollowing", followExpectedFollowing);
             if (message != null && !message.isEmpty()) {
@@ -2709,15 +2729,28 @@ public class MainActivity extends Activity {
 
     private void injectFollowCollector(WebView view) {
         if (view == null || followScanFinished) return;
+        String resumeCursor = "following".equals(followPhase)
+                ? (followFollowingNextMaxId != null ? followFollowingNextMaxId : "")
+                : (followFollowersNextMaxId != null ? followFollowersNextMaxId : "");
+        int seedCount;
+        Map<String, JSONObject> seedMap = "following".equals(followPhase) ? followFollowingMap : followFollowersMap;
+        synchronized (seedMap) {
+            seedCount = seedMap.size();
+        }
         String init = "window.__rwFollowPhase = " + JSONObject.quote(followPhase)
                 + "; window.__rwFollowUsername = " + JSONObject.quote(followUsername)
                 + "; window.__rwFollowPk = " + JSONObject.quote(followViewerPk)
                 + "; window.__rwFollowAutoScroll = " + (followAutoScroll ? "true" : "false")
+                + "; window.__rwFollowResumeMaxId = " + JSONObject.quote(resumeCursor)
+                + "; window.__rwFollowSeedCount = " + seedCount
+                + "; window.__rwFollowSeedExpectedF = " + followExpectedFollowers
+                + "; window.__rwFollowSeedExpectedG = " + followExpectedFollowing
                 + ";\n" + FOLLOW_PAGE_HOOK_JS + "\n" + FOLLOW_PAGE_COLLECTOR_JS;
         view.evaluateJavascript(init, null);
     }
 
-    private void openFollowListsScan(String reqId, String viewerPk, String viewerUsername, boolean interactive) {
+    private void openFollowListsScan(String reqId, String viewerPk, String viewerUsername,
+                                     boolean interactive, String resumeJson) {
         if (followWebView != null) {
             deliverAsyncResult(reqId, "{\"status\":\"error\",\"message\":\"Follow check already running.\"}");
             return;
@@ -2733,26 +2766,59 @@ public class MainActivity extends Activity {
         if (resolvedPk == null) resolvedPk = "";
         followUsername = cleanUser;
         followViewerPk = resolvedPk;
-        followPhase = cleanUser.isEmpty() ? "resolve_user" : "followers";
         followTransitioning = false;
         followAutoScroll = true;
         followFollowersComplete = false;
         followFollowingComplete = false;
         followExpectedFollowers = 0;
         followExpectedFollowing = 0;
+        followFollowersNextMaxId = "";
+        followFollowingNextMaxId = "";
         followRateLimited = false;
         followRateMessage = "";
         followErrorMessage = "";
         followCurrentPage = 0;
-        followStatusNote = cleanUser.isEmpty()
-                ? "Opening Instagram profile..."
-                : "Opening @" + cleanUser + "'s followers...";
+        lastFollowEmitMs = 0L;
         synchronized (followFollowersMap) {
             followFollowersMap.clear();
         }
         synchronized (followFollowingMap) {
             followFollowingMap.clear();
         }
+        if (resumeJson != null && !resumeJson.isEmpty()) {
+            try {
+                JSONObject resume = new JSONObject(resumeJson);
+                followFollowersComplete = resume.optBoolean("followersComplete", false);
+                followFollowingComplete = resume.optBoolean("followingComplete", false);
+                followExpectedFollowers = Math.max(0, resume.optInt("expectedFollowers", 0));
+                followExpectedFollowing = Math.max(0, resume.optInt("expectedFollowing", 0));
+                followFollowersNextMaxId = resume.optString("followersNextMaxId", "").trim();
+                followFollowingNextMaxId = resume.optString("followingNextMaxId", "").trim();
+                org.json.JSONArray rf = resume.optJSONArray("followers");
+                if (rf != null && rf.length() > 0) {
+                    mergeFollowUsersBatch("followers", rf.toString());
+                }
+                org.json.JSONArray rg = resume.optJSONArray("following");
+                if (rg != null && rg.length() > 0) {
+                    mergeFollowUsersBatch("following", rg.toString());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (followFollowersComplete && followFollowingComplete) {
+            String payload = buildFollowFinalPayload("ok", "");
+            deliverAsyncResult(reqId, payload);
+            return;
+        }
+        boolean startOnFollowing = !cleanUser.isEmpty() && followFollowersComplete;
+        followPhase = cleanUser.isEmpty() ? "resolve_user" : (startOnFollowing ? "following" : "followers");
+        followStatusNote = cleanUser.isEmpty()
+                ? "Opening Instagram profile..."
+                : startOnFollowing
+                ? "Resuming @" + cleanUser + "'s following from " + followFollowingMap.size() + "..."
+                : followFollowersMap.size() > 0
+                ? "Resuming @" + cleanUser + "'s followers from " + followFollowersMap.size() + "..."
+                : "Opening @" + cleanUser + "'s followers...";
 
         final WebView webView;
         final Dialog dialog;
@@ -2892,7 +2958,7 @@ public class MainActivity extends Activity {
                             null
                     );
                 }
-                handler.postDelayed(this, 1300L);
+                handler.postDelayed(this, 700L);
             }
         };
 
@@ -2950,6 +3016,25 @@ public class MainActivity extends Activity {
             }
 
             @JavascriptInterface
+            public void setCursor(String kind, String nextMaxId, boolean hasMore) {
+                if (settled.get() || followScanFinished) return;
+                String val = (hasMore && nextMaxId != null) ? nextMaxId.trim() : "";
+                if ("following".equals(kind)) {
+                    followFollowingNextMaxId = val;
+                } else {
+                    followFollowersNextMaxId = val;
+                }
+            }
+
+            @JavascriptInterface
+            public int getLoadedCount(String kind) {
+                Map<String, JSONObject> map = "following".equals(kind) ? followFollowingMap : followFollowersMap;
+                synchronized (map) {
+                    return map.size();
+                }
+            }
+
+            @JavascriptInterface
             public void setUsername(String resolvedName) {
                 if (resolvedName == null) return;
                 String cleaned = resolvedName.replace("@", "").trim();
@@ -2980,6 +3065,7 @@ public class MainActivity extends Activity {
                     }
                     if ("followers".equals(kind)) {
                         followFollowersComplete = complete;
+                        if (complete) followFollowersNextMaxId = "";
                         if (message != null && !message.isEmpty() && followErrorMessage.isEmpty()) {
                             followErrorMessage = message;
                         }
@@ -2997,12 +3083,25 @@ public class MainActivity extends Activity {
                             deliverAsyncResult(reqId, payload);
                             return;
                         }
+                        if (followFollowingComplete) {
+                            followPhase = "comparing";
+                            followStatusNote = "Comparing " + followFollowersMap.size() + " followers vs " + followFollowingMap.size() + " following...";
+                            emitFollowPartialToMain(true);
+                            settled.set(true);
+                            followScanFinished = true;
+                            String payload = buildFollowFinalPayload("ok", followRateLimited ? followRateMessage : followErrorMessage);
+                            destroyFollowWebView();
+                            deliverAsyncResult(reqId, payload);
+                            return;
+                        }
                         if (!"following".equals(followPhase)) {
                             followPhase = "following";
                             followCurrentPage = 0;
-                            followStatusNote = "Followers done (" + followFollowersMap.size() + ") — opening following...";
+                            followStatusNote = followFollowingMap.size() > 0
+                                    ? "Followers done (" + followFollowersMap.size() + ") — resuming following from " + followFollowingMap.size() + "..."
+                                    : "Followers done (" + followFollowersMap.size() + ") — opening following...";
                             followTransitioning = true;
-                            emitFollowPartialToMain();
+                            emitFollowPartialToMain(true);
                             updateFollowDialogStatus("Switching to Following...");
                             handler.postDelayed(() -> {
                                 if (settled.get() || followScanFinished || followWebView != webView) return;
@@ -3010,12 +3109,13 @@ public class MainActivity extends Activity {
                                         ? "https://www.instagram.com/"
                                         : "https://www.instagram.com/" + Uri.encode(followUsername) + "/following/";
                                 webView.loadUrl(targetUrl);
-                            }, 1500L);
+                            }, 650L);
                         }
                         return;
                     }
                     if ("following".equals(kind)) {
                         followFollowingComplete = complete;
+                        if (complete) followFollowingNextMaxId = "";
                         if (message != null && !message.isEmpty() && followErrorMessage.isEmpty()) {
                             followErrorMessage = message;
                         }
@@ -3135,7 +3235,7 @@ public class MainActivity extends Activity {
                 }
                 injectFollowCollector(view);
                 if (loopStarted.compareAndSet(false, true)) {
-                    handler.postDelayed(poll, 1400L);
+                    handler.postDelayed(poll, 700L);
                 }
             }
 
@@ -3155,11 +3255,11 @@ public class MainActivity extends Activity {
             }
         }));
 
-        handler.postDelayed(timeout, interactive ? 290000L : 180000L);
-        emitFollowPartialToMain();
+        handler.postDelayed(timeout, interactive ? 360000L : 240000L);
+        emitFollowPartialToMain(true);
         String startUrl = cleanUser.isEmpty()
                 ? "https://www.instagram.com/"
-                : "https://www.instagram.com/" + Uri.encode(cleanUser) + "/followers/";
+                : "https://www.instagram.com/" + Uri.encode(cleanUser) + (startOnFollowing ? "/following/" : "/followers/");
         webView.loadUrl(startUrl);
     }
 
@@ -3350,6 +3450,9 @@ public class MainActivity extends Activity {
                     window.__rwFollowNet.followingHasMore = more;
                     window.__rwFollowNet.followingNextMaxId = more ? nextId : '';
                   }
+                  if (window.RWFollow && window.RWFollow.setCursor) {
+                    try { window.RWFollow.setCursor(kind, more ? nextId : '', more); } catch (e) {}
+                  }
                   return;
                 }
                 if (u.indexOf('/graphql') < 0) return;
@@ -3501,7 +3604,8 @@ public class MainActivity extends Activity {
                   clickedTab: false,
                   expectedFetched: false,
                   cursorBusy: false,
-                  cursorPageSize: 50,
+                  cursorLoopStarted: false,
+                  cursorPageSize: 100,
                   cursorSeen: {},
                   cursorAttempts: {},
                   cursorFails: 0,
@@ -3509,8 +3613,17 @@ public class MainActivity extends Activity {
                   cursorFailed: false,
                   cursorErrorMsg: '',
                   cursorNextAt: 0,
+                  cursorResumedResetDone: false,
                   doneSent: false
                 };
+              }
+              if (window.__rwFollowNet) {
+                if (window.__rwFollowSeedExpectedF > 0 && !window.__rwFollowNet.expectedFollowers) {
+                  window.__rwFollowNet.expectedFollowers = window.__rwFollowSeedExpectedF;
+                }
+                if (window.__rwFollowSeedExpectedG > 0 && !window.__rwFollowNet.expectedFollowing) {
+                  window.__rwFollowNet.expectedFollowing = window.__rwFollowSeedExpectedG;
+                }
               }
               function clean(s){ return String(s || '').replace(/\\s+/g, ' ').trim(); }
               function ck(n){
@@ -3775,110 +3888,162 @@ public class MainActivity extends Activity {
                 }
                 return false;
               }
-              async function fetchNextCursorPage(kind, maxId){
+              function sleepMs(ms){
+                return new Promise(function(resolve){ setTimeout(resolve, ms); });
+              }
+              async function fetchNextCursorPage(kind, initialMaxId){
                 var st = window.__rwFollowDomState;
                 var net = window.__rwFollowNet || {};
                 var pk = ck('ds_user_id') || window.__rwFollowPk || '';
                 if (!pk || st.cursorBusy || st.cursorDone || st.cursorFailed || net.rateLimited) return;
-                if (Date.now() < st.cursorNextAt) return;
-                var cursorKey = maxId ? String(maxId).trim() : '__FIRST__';
-                var attempts = st.cursorAttempts[cursorKey] || 0;
-                if (attempts >= 2 || (maxId && st.cursorSeen[cursorKey] && attempts >= 1)) {
-                  st.cursorFailed = true;
-                  st.cursorErrorMsg = 'Stopped retrying stalled ' + kind + ' page.';
-                  return;
-                }
-                st.cursorAttempts[cursorKey] = attempts + 1;
                 st.cursorBusy = true;
-                var pageNum = (kind === 'following' ? (net.followingApiPages || 0) : (net.followersApiPages || 0)) + 1;
-                if (window.RWFollow && window.RWFollow.reportProgress) {
-                  try { window.RWFollow.reportProgress(kind, 'Loading ' + kind + ' (page ' + pageNum + ')...', pageNum); } catch (e) {}
-                }
+                var maxId = initialMaxId ? String(initialMaxId).trim() : '';
+                var seedBase = Number(window.__rwFollowSeedCount || 0) || 0;
                 try {
-                  var qs = 'count=' + st.cursorPageSize + '&search_surface=follow_list_page';
-                  if (maxId) qs += '&max_id=' + encodeURIComponent(maxId);
-                  var url = '/api/v1/friendships/' + encodeURIComponent(pk) + '/' + kind + '/?' + qs;
-                  var res = await fetch(url, {
-                    method: 'GET',
-                    credentials: 'include',
-                    headers: igApiHeaders(),
-                    __rwInternal: true
-                  });
-                  var newClaim = res.headers && res.headers.get ? res.headers.get('x-ig-set-www-claim') : '';
-                  if (newClaim && newClaim.trim() && newClaim.trim() !== '0' && net.headers) {
-                    net.headers.claim = newClaim.trim();
-                  }
-                  if (res.status === 401) {
-                    st.doneSent = true;
-                    window.RWFollow.reportError('login_required', 'Instagram session expired. Sign in again.');
-                    return;
-                  }
-                  if (res.status === 429) {
-                    net.rateLimited = true;
-                    net.rateMsg = 'Instagram rate-limited ' + kind + ' (HTTP 429) on page ' + pageNum + '. Wait 2 minutes or tap Open IG page.';
-                    return;
-                  }
-                  if (res.status === 400 && st.cursorPageSize > 24) {
-                    st.cursorPageSize = 24;
-                    st.cursorAttempts[cursorKey] = attempts; // allow one retry with smaller count
-                    st.cursorNextAt = Date.now() + 700;
-                    return;
-                  }
-                  if (!res.ok) {
-                    st.cursorFails += 1;
-                    st.cursorNextAt = Date.now() + 1200;
-                    if (st.cursorFails >= 3) {
+                  while (!st.doneSent && !st.cursorDone && !st.cursorFailed && !net.rateLimited) {
+                    if (!window.__rwFollowAutoScroll) break;
+                    var cursorKey = maxId ? maxId : '__FIRST__';
+                    var attempts = st.cursorAttempts[cursorKey] || 0;
+                    if (attempts >= 3 || (maxId && st.cursorSeen[cursorKey] && attempts >= 1)) {
                       st.cursorFailed = true;
-                      st.cursorErrorMsg = 'Instagram returned HTTP ' + res.status + ' while loading ' + kind + ' (page ' + pageNum + ').';
+                      st.cursorErrorMsg = 'Stopped retrying stalled ' + kind + ' page.';
+                      break;
                     }
-                    return;
-                  }
-                  var txt = await res.text();
-                  if (txt.indexOf('Please wait a few minutes') >= 0 && txt.indexOf('"status"') >= 0) {
-                    net.rateLimited = true;
-                    net.rateMsg = 'Instagram asked to wait a few minutes while loading ' + kind + ' (page ' + pageNum + ').';
-                    return;
-                  }
-                  var json = null;
-                  try { json = JSON.parse(txt); } catch (e) { json = null; }
-                  if (!json || json.status === 'fail' || !Array.isArray(json.users)) {
-                    st.cursorFails += 1;
-                    st.cursorNextAt = Date.now() + 1200;
-                    if (st.cursorFails >= 3) {
-                      st.cursorFailed = true;
-                      var igMsg = (json && json.message) ? ' (' + String(json.message) + ')' : '';
-                      st.cursorErrorMsg = 'Instagram stopped returning ' + kind + ' pages' + igMsg + '.';
+                    st.cursorAttempts[cursorKey] = attempts + 1;
+                    var pageNum = (kind === 'following' ? (net.followingApiPages || 0) : (net.followersApiPages || 0)) + 1;
+                    var loadedSoFar = Math.max(
+                      seedBase,
+                      kind === 'following' ? (net.followingCount || 0) : (net.followersCount || 0)
+                    );
+                    if (window.RWFollow && window.RWFollow.getLoadedCount) {
+                      try {
+                        var realCount = Number(window.RWFollow.getLoadedCount(kind) || 0);
+                        if (realCount > loadedSoFar) loadedSoFar = realCount;
+                      } catch (e) {}
                     }
-                    return;
-                  }
-                  if (kind === 'following') net.followingApiPages = (net.followingApiPages || 0) + 1;
-                  else net.followersApiPages = (net.followersApiPages || 0) + 1;
-                  st.cursorFails = 0;
-                  if (maxId) st.cursorSeen[cursorKey] = 1;
-                  if (window.__rwFollowPushUsers) window.__rwFollowPushUsers(kind, json.users);
-                  var nextId = (json.next_max_id !== undefined && json.next_max_id !== null)
-                    ? String(json.next_max_id).trim()
-                    : '';
-                  var repeated = Boolean(nextId && (nextId === String(maxId || '').trim() || st.cursorSeen[nextId]));
-                  var more = Boolean(nextId) && !repeated && json.big_list !== false && json.has_more !== false && json.users.length > 0;
-                  if (kind === 'followers') {
-                    net.followersHasMore = more;
-                    net.followersNextMaxId = more ? nextId : '';
-                  } else {
-                    net.followingHasMore = more;
-                    net.followingNextMaxId = more ? nextId : '';
-                  }
-                  if (!more) {
-                    st.cursorDone = true;
-                  } else {
-                    st.cursorNextAt = Date.now() + 900 + Math.floor(Math.random() * 350);
+                    var expSoFar = kind === 'following' ? (net.expectedFollowing || 0) : (net.expectedFollowers || 0);
+                    if (window.RWFollow && window.RWFollow.reportProgress) {
+                      var progressLabel = 'Loading ' + kind + ' (page ' + pageNum
+                        + (loadedSoFar > 0 ? ' · ' + loadedSoFar + (expSoFar > 0 ? '/' + expSoFar : '') : '') + ')...';
+                      try { window.RWFollow.reportProgress(kind, progressLabel, pageNum); } catch (e) {}
+                    }
+                    var qs = 'count=' + st.cursorPageSize + '&search_surface=follow_list_page';
+                    if (maxId) qs += '&max_id=' + encodeURIComponent(maxId);
+                    var url = '/api/v1/friendships/' + encodeURIComponent(pk) + '/' + kind + '/?' + qs;
+                    var res = await fetch(url, {
+                      method: 'GET',
+                      credentials: 'include',
+                      headers: igApiHeaders(),
+                      __rwInternal: true
+                    });
+                    var newClaim = res.headers && res.headers.get ? res.headers.get('x-ig-set-www-claim') : '';
+                    if (newClaim && newClaim.trim() && newClaim.trim() !== '0' && net.headers) {
+                      net.headers.claim = newClaim.trim();
+                    }
+                    if (res.status === 401) {
+                      st.doneSent = true;
+                      window.RWFollow.reportError('login_required', 'Instagram session expired. Sign in again.');
+                      break;
+                    }
+                    if (res.status === 429) {
+                      net.rateLimited = true;
+                      net.rateMsg = 'Instagram rate-limited ' + kind + ' (HTTP 429) on page ' + pageNum + '. Progress saved — wait 1–2 min and tap Resume loading.';
+                      if (window.RWFollow && window.RWFollow.setCursor) {
+                        try { window.RWFollow.setCursor(kind, maxId, true); } catch (e) {}
+                      }
+                      break;
+                    }
+                    if (res.status === 400 && st.cursorPageSize > 50) {
+                      st.cursorPageSize = 50;
+                      st.cursorAttempts[cursorKey] = attempts;
+                      await sleepMs(200);
+                      continue;
+                    }
+                    if (res.status === 400 && st.cursorPageSize > 24) {
+                      st.cursorPageSize = 24;
+                      st.cursorAttempts[cursorKey] = attempts;
+                      await sleepMs(250);
+                      continue;
+                    }
+                    if (res.status === 400 && maxId && !st.cursorResumedResetDone) {
+                      st.cursorResumedResetDone = true;
+                      maxId = '';
+                      await sleepMs(250);
+                      continue;
+                    }
+                    if (!res.ok) {
+                      st.cursorFails += 1;
+                      if (st.cursorFails >= 3) {
+                        st.cursorFailed = true;
+                        st.cursorErrorMsg = 'Instagram returned HTTP ' + res.status + ' while loading ' + kind + ' (page ' + pageNum + '). Progress saved — tap Resume loading.';
+                        if (window.RWFollow && window.RWFollow.setCursor) {
+                          try { window.RWFollow.setCursor(kind, maxId, true); } catch (e) {}
+                        }
+                        break;
+                      }
+                      await sleepMs(900 * st.cursorFails);
+                      continue;
+                    }
+                    var txt = await res.text();
+                    if (txt.indexOf('Please wait a few minutes') >= 0 && txt.indexOf('"status"') >= 0) {
+                      net.rateLimited = true;
+                      net.rateMsg = 'Instagram asked to wait while loading ' + kind + ' (page ' + pageNum + '). Progress saved — tap Resume loading shortly.';
+                      if (window.RWFollow && window.RWFollow.setCursor) {
+                        try { window.RWFollow.setCursor(kind, maxId, true); } catch (e) {}
+                      }
+                      break;
+                    }
+                    var json = null;
+                    try { json = JSON.parse(txt); } catch (e) { json = null; }
+                    if (!json || json.status === 'fail' || !Array.isArray(json.users)) {
+                      st.cursorFails += 1;
+                      if (st.cursorFails >= 3) {
+                        st.cursorFailed = true;
+                        var igMsg = (json && json.message) ? ' (' + String(json.message) + ')' : '';
+                        st.cursorErrorMsg = 'Instagram paused ' + kind + ' pages' + igMsg + '. Progress saved — tap Resume loading.';
+                        if (window.RWFollow && window.RWFollow.setCursor) {
+                          try { window.RWFollow.setCursor(kind, maxId, true); } catch (e) {}
+                        }
+                        break;
+                      }
+                      await sleepMs(900 * st.cursorFails);
+                      continue;
+                    }
+                    if (kind === 'following') net.followingApiPages = (net.followingApiPages || 0) + 1;
+                    else net.followersApiPages = (net.followersApiPages || 0) + 1;
+                    st.cursorFails = 0;
+                    if (maxId) st.cursorSeen[cursorKey] = 1;
+                    if (window.__rwFollowPushUsers) window.__rwFollowPushUsers(kind, json.users);
+                    var nextId = (json.next_max_id !== undefined && json.next_max_id !== null)
+                      ? String(json.next_max_id).trim()
+                      : '';
+                    var repeated = Boolean(nextId && (nextId === maxId || st.cursorSeen[nextId]));
+                    var more = Boolean(nextId) && !repeated && json.big_list !== false && json.has_more !== false && json.users.length > 0;
+                    if (kind === 'followers') {
+                      net.followersHasMore = more;
+                      net.followersNextMaxId = more ? nextId : '';
+                    } else {
+                      net.followingHasMore = more;
+                      net.followingNextMaxId = more ? nextId : '';
+                    }
+                    if (window.RWFollow && window.RWFollow.setCursor) {
+                      try { window.RWFollow.setCursor(kind, more ? nextId : '', more); } catch (e) {}
+                    }
+                    if (!more) {
+                      st.cursorDone = true;
+                      break;
+                    }
+                    maxId = nextId;
+                    await sleepMs(220 + Math.floor(Math.random() * 140));
                   }
                 } catch (e) {
                   st.cursorFails += 1;
-                  st.cursorNextAt = Date.now() + 1200;
                   if (st.cursorFails >= 3) {
                     st.cursorFailed = true;
-                    st.cursorErrorMsg = 'Network error while loading ' + kind + '.';
+                    st.cursorErrorMsg = 'Network error while loading ' + kind + '. Progress saved — tap Resume loading.';
+                  }
+                  if (window.RWFollow && window.RWFollow.setCursor) {
+                    try { window.RWFollow.setCursor(kind, maxId, true); } catch (e) {}
                   }
                 } finally {
                   st.cursorBusy = false;
@@ -3940,42 +4105,59 @@ public class MainActivity extends Activity {
 
                 var apiHasMore = phase === 'following' ? net.followingHasMore : net.followersHasMore;
                 var nextMaxId = phase === 'following' ? net.followingNextMaxId : net.followersNextMaxId;
+                var resumeMaxId = String(window.__rwFollowResumeMaxId || '').trim();
+                var effectiveMaxId = nextMaxId || resumeMaxId;
                 var expected = phase === 'following' ? net.expectedFollowing : net.expectedFollowers;
-                console.warn('[FollowDOM] phase=' + phase + ' total=' + total + ' net=' + netTotal + ' expected=' + expected + ' noGrowth=' + st.noGrowthTicks + ' scrolls=' + st.scrolls + ' apiHasMore=' + apiHasMore + ' hasMaxId=' + Boolean(nextMaxId) + ' cursorDone=' + st.cursorDone + ' fails=' + st.cursorFails);
+                var effectiveTotal = Math.max(total, Number(window.__rwFollowSeedCount || 0) || 0);
+                if (window.RWFollow && window.RWFollow.getLoadedCount) {
+                  try {
+                    var trueTotal = Number(window.RWFollow.getLoadedCount(phase) || 0);
+                    if (trueTotal > effectiveTotal) effectiveTotal = trueTotal;
+                  } catch (e) {}
+                }
+                console.warn('[FollowDOM] phase=' + phase + ' total=' + effectiveTotal + ' net=' + netTotal + ' expected=' + expected + ' noGrowth=' + st.noGrowthTicks + ' scrolls=' + st.scrolls + ' apiHasMore=' + apiHasMore + ' hasMaxId=' + Boolean(effectiveMaxId) + ' cursorDone=' + st.cursorDone + ' fails=' + st.cursorFails);
 
-                if ((apiHasMore === false || st.cursorDone) && total > 0) {
-                  var apiComplete = expected > 0 ? total >= Math.floor(expected * 0.90) : true;
+                if ((apiHasMore === false || st.cursorDone) && effectiveTotal > 0) {
+                  var apiComplete = expected > 0 ? effectiveTotal >= Math.floor(expected * 0.90) : true;
                   if (st.cursorDone || st.noGrowthTicks >= 2) {
                     st.doneSent = true;
                     window.RWFollow.phaseDone(
                       phase,
                       apiComplete,
                       false,
-                      apiComplete ? '' : 'Instagram returned fewer ' + phase + ' (' + total + ' of ' + expected + ') than shown on your profile.'
+                      apiComplete ? '' : 'Instagram returned fewer ' + phase + ' (' + effectiveTotal + ' of ' + expected + ') than shown on your profile.'
                     );
                     return;
                   }
                 }
-                // Drive REST cursor pagination cleanly whenever we have a next_max_id
-                // or after 2 ticks if the page itself hasn't delivered any network data yet.
+                // Launch the fast continuous cursor loop right away when resuming from a saved
+                // cursor, when Instagram gave us a next_max_id, or after 1 tick if no network data arrived.
                 if (!st.cursorDone && !st.cursorFailed && !st.cursorBusy) {
+                  if (resumeMaxId && !st.cursorLoopStarted) {
+                    st.cursorLoopStarted = true;
+                    window.__rwFollowResumeMaxId = '';
+                    void fetchNextCursorPage(phase, resumeMaxId);
+                    return;
+                  }
                   if (nextMaxId) {
+                    st.cursorLoopStarted = true;
                     void fetchNextCursorPage(phase, nextMaxId);
                     return;
                   }
-                  if (netTotal === 0 && st.scrolls >= 2 && apiHasMore !== false) {
+                  if (netTotal === 0 && st.scrolls >= 1 && apiHasMore !== false) {
+                    st.cursorLoopStarted = true;
                     void fetchNextCursorPage(phase, '');
                     return;
                   }
                 }
-                if (st.cursorFailed && !st.cursorBusy && total > 0 && st.noGrowthTicks >= 4) {
-                  var partialComplete = expected > 0 && total >= Math.floor(expected * 0.92);
+                if (st.cursorFailed && !st.cursorBusy && effectiveTotal > 0 && st.noGrowthTicks >= 3) {
+                  var partialComplete = expected > 0 && effectiveTotal >= Math.floor(expected * 0.92);
                   st.doneSent = true;
                   window.RWFollow.phaseDone(phase, partialComplete, false, partialComplete ? '' : (st.cursorErrorMsg || 'Could not finish loading ' + phase + '.'));
                   return;
                 }
-                if (!st.cursorBusy && st.noGrowthTicks >= 9 && (total > 0 || st.scrolls >= 3)) {
-                  var looksComplete = (apiHasMore === false) && (expected === 0 || total >= Math.floor(expected * 0.90));
+                if (!st.cursorBusy && st.noGrowthTicks >= 9 && (effectiveTotal > 0 || st.scrolls >= 3)) {
+                  var looksComplete = (apiHasMore === false) && (expected === 0 || effectiveTotal >= Math.floor(expected * 0.90));
                   st.doneSent = true;
                   window.RWFollow.phaseDone(phase, looksComplete, false, looksComplete ? '' : (st.cursorErrorMsg || ''));
                   return;

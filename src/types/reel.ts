@@ -306,6 +306,8 @@ export interface AccountVault {
     followingComplete?: boolean;
     expectedFollowers?: number;
     expectedFollowing?: number;
+    followersNextMaxId?: string;
+    followingNextMaxId?: string;
     updatedAt?: number;
   } | null;
 }

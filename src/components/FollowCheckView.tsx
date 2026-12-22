@@ -9,6 +9,7 @@ interface FollowCheckViewProps {
   meta?: AccountVault['followCheckMeta'];
   progress?: FollowCheckProgress | null;
   onRefresh?: () => void;
+  onRestart?: () => void;
   onOpenPage?: () => void;
   isRefreshing?: boolean;
   error?: string | null;
@@ -139,6 +140,7 @@ export function FollowCheckView({
   meta,
   progress,
   onRefresh,
+  onRestart,
   onOpenPage,
   isRefreshing,
   error,
@@ -258,7 +260,7 @@ export function FollowCheckView({
             </div>
           </div>
           {(onRefresh || onOpenPage) && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {onOpenPage && (
                 <button
                   type="button"
@@ -270,14 +272,28 @@ export function FollowCheckView({
                   <span>Open IG page</span>
                 </button>
               )}
+              {onRestart && status.isIncomplete && !isRefreshing && (
+                <button
+                  type="button"
+                  onClick={onRestart}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Start fresh
+                </button>
+              )}
               {onRefresh && (
                 <button
                   type="button"
                   onClick={onRefresh}
                   disabled={isRefreshing}
-                  className="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  className={`px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer ${
+                    status.isIncomplete && !isRefreshing
+                      ? 'brand-gradient text-white hover:opacity-95'
+                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
                 >
-                  {isRefreshing ? 'Checking...' : 'Refresh'}
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span>{isRefreshing ? 'Checking...' : status.isIncomplete ? 'Resume loading' : 'Refresh'}</span>
                 </button>
               )}
             </div>
@@ -312,11 +328,22 @@ export function FollowCheckView({
         )}
 
         {!isRefreshing && status.partialReasons.length > 0 && (
-          <div className="mt-3 flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-            <span>
-              Partial list for {status.partialReasons.join(' and ')}. Some accounts may look like you do not follow them back until the full list finishes — tap Refresh or Open IG page to finish loading.
-            </span>
+          <div className="mt-3 flex flex-wrap items-start justify-between gap-2.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                Partial list for {status.partialReasons.join(' and ')}. Progress is saved — tap <strong>Resume loading</strong> to continue from where it paused instead of starting over.
+              </span>
+            </div>
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer"
+              >
+                Resume loading
+              </button>
+            )}
           </div>
         )}
 

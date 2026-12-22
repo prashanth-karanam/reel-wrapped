@@ -25,6 +25,13 @@ interface AndroidReelWrappedNative {
   fetchInstagramApiAsync?: (reqId: string, apiPathAndQuery: string, cookieHeader: string) => void;
   startFollowListsScan?: (reqId: string, viewerPk: string, viewerUsername?: string) => void;
   startFollowListsInteractiveScan?: (reqId: string, viewerPk: string, viewerUsername?: string) => void;
+  startFollowListsResumeScan?: (
+    reqId: string,
+    viewerPk: string,
+    viewerUsername: string,
+    resumeJson: string,
+    interactive: boolean
+  ) => void;
   getPendingUpdateManifest?: () => string;
   fetchUpdateManifestAsync?: (reqId: string) => void;
   resolveReelVideoAsync?: (reqId: string, shortcode: string, cookieHeader: string) => void;
@@ -1114,6 +1121,19 @@ export interface FollowListsPartial {
   followingComplete?: boolean;
   expectedFollowers?: number;
   expectedFollowing?: number;
+  followersNextMaxId?: string;
+  followingNextMaxId?: string;
+}
+
+export interface FollowListsResumeState {
+  followers?: FollowUser[];
+  following?: FollowUser[];
+  followersComplete?: boolean;
+  followingComplete?: boolean;
+  expectedFollowers?: number;
+  expectedFollowing?: number;
+  followersNextMaxId?: string;
+  followingNextMaxId?: string;
 }
 
 let followProgressSink: ((partial: FollowListsPartial) => void) | null = null;
@@ -1147,6 +1167,10 @@ function ensureFollowProgressReceiver(): void {
           typeof parsed?.expectedFollowers === 'number' ? parsed.expectedFollowers : undefined,
         expectedFollowing:
           typeof parsed?.expectedFollowing === 'number' ? parsed.expectedFollowing : undefined,
+        followersNextMaxId:
+          typeof parsed?.followersNextMaxId === 'string' ? parsed.followersNextMaxId : undefined,
+        followingNextMaxId:
+          typeof parsed?.followingNextMaxId === 'string' ? parsed.followingNextMaxId : undefined,
       });
     } catch {
       // ignore malformed partial payloads
@@ -1162,6 +1186,8 @@ export interface FollowListsFetchResult {
   followingComplete?: boolean;
   expectedFollowers?: number;
   expectedFollowing?: number;
+  followersNextMaxId?: string;
+  followingNextMaxId?: string;
   error?: string;
 }
 
@@ -1170,7 +1196,8 @@ export async function androidFetchFollowLists(
   viewerPk: string,
   onPartial?: (partial: FollowListsPartial) => void,
   viewerUsername?: string,
-  mode: 'auto' | 'interactive' = 'auto'
+  mode: 'auto' | 'interactive' = 'auto',
+  resume?: FollowListsResumeState | null
 ): Promise<FollowListsFetchResult> {
   const parsedAuth = parseSessionCookieBasics(rawCookie);
   let pk = String(viewerPk || parsedAuth.dsUserId || '').trim();
@@ -1216,16 +1243,30 @@ export async function androidFetchFollowLists(
   // it navigates to the user's profile followers/following page, scrolls
   // naturally, and collects both DOM rows and intercepted API responses.
   const bridge = window.AndroidReelWrapped;
+  const hasResume = Boolean(
+    resume &&
+      ((resume.followers && resume.followers.length > 0) ||
+        (resume.following && resume.following.length > 0) ||
+        resume.followersNextMaxId ||
+        resume.followingNextMaxId ||
+        resume.followersComplete ||
+        resume.followingComplete)
+  );
+  const useResumeBridge = Boolean(hasResume && bridge?.startFollowListsResumeScan);
   const launchScanner =
     mode === 'interactive'
       ? bridge?.startFollowListsInteractiveScan || bridge?.startFollowListsScan
       : bridge?.startFollowListsScan;
-  if (launchScanner) {
+  if (useResumeBridge || launchScanner) {
     let raw = '';
     try {
+      const resumeJson = useResumeBridge ? JSON.stringify(resume) : '';
       raw = await invokeBridgeAsync(
-        (reqId) => launchScanner.call(bridge, reqId, pk, cleanUsername),
-        mode === 'interactive' ? 300_000 : 190_000
+        (reqId) =>
+          useResumeBridge
+            ? bridge!.startFollowListsResumeScan!(reqId, pk, cleanUsername, resumeJson, mode === 'interactive')
+            : launchScanner!.call(bridge, reqId, pk, cleanUsername),
+        mode === 'interactive' ? 370_000 : 250_000
       );
     } catch {
       raw = '';
@@ -1261,6 +1302,12 @@ export async function androidFetchFollowLists(
     }
     if (typeof parsed.expectedFollowing === 'number' && parsed.expectedFollowing > 0) {
       out.expectedFollowing = parsed.expectedFollowing;
+    }
+    if (typeof parsed.followersNextMaxId === 'string') {
+      out.followersNextMaxId = parsed.followersNextMaxId;
+    }
+    if (typeof parsed.followingNextMaxId === 'string') {
+      out.followingNextMaxId = parsed.followingNextMaxId;
     }
     if (parsed.status === 'login_required') {
       out.error = message || 'Instagram session expired. Sign in again.';

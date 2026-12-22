@@ -77,6 +77,7 @@ import {
   androidScanFriendDeep,
   androidFetchFollowLists,
   type FollowListsFetchResult,
+  type FollowListsResumeState,
   androidScanSession,
   androidScanThread,
   getAndroidSavedCookies,
@@ -712,6 +713,7 @@ export default function App() {
     opts: {
       viewerUsername?: string;
       mode?: 'auto' | 'interactive';
+      resume?: FollowListsResumeState | null;
       onFirstData?: () => void;
     } = {}
   ): Promise<FollowListsFetchResult> => {
@@ -744,6 +746,12 @@ export default function App() {
             if (typeof meta.expectedFollowing === 'number' && meta.expectedFollowing > 0) {
               nextMeta.expectedFollowing = meta.expectedFollowing;
             }
+            if (typeof meta.followersNextMaxId === 'string') {
+              nextMeta.followersNextMaxId = meta.followersNextMaxId;
+            }
+            if (typeof meta.followingNextMaxId === 'string') {
+              nextMeta.followingNextMaxId = meta.followingNextMaxId;
+            }
             if (hasFreshFollowers || (isFinal && typeof meta.followersComplete === 'boolean')) {
               nextMeta.followersComplete = hasFreshFollowers ? meta.followersComplete : false;
             }
@@ -764,13 +772,21 @@ export default function App() {
         .catch(() => {});
     };
 
+    const seedF = opts.resume?.followers?.length || 0;
+    const seedG = opts.resume?.following?.length || 0;
     setFollowProgress({
-      stage: 'opening',
-      detail: opts.viewerUsername
+      stage: opts.resume?.followersComplete ? 'following' : 'opening',
+      detail: seedF > 0 || seedG > 0
+        ? `Resuming from ${seedF.toLocaleString()} followers · ${seedG.toLocaleString()} following…`
+        : opts.viewerUsername
         ? `Opening @${opts.viewerUsername.replace(/^@/, '')}'s Instagram profile…`
         : 'Opening your Instagram profile…',
-      followersLoaded: 0,
-      followingLoaded: 0,
+      followersLoaded: seedF,
+      followingLoaded: seedG,
+      expectedFollowers: opts.resume?.expectedFollowers,
+      expectedFollowing: opts.resume?.expectedFollowing,
+      followersComplete: opts.resume?.followersComplete,
+      followingComplete: opts.resume?.followingComplete,
       page: 0,
     });
 
@@ -814,6 +830,8 @@ export default function App() {
           followingComplete: partial.followingComplete,
           expectedFollowers: partial.expectedFollowers,
           expectedFollowing: partial.expectedFollowing,
+          followersNextMaxId: partial.followersNextMaxId,
+          followingNextMaxId: partial.followingNextMaxId,
         }, false);
         if (!firstDataSent && partial.followers.length > 0 && partial.following.length > 0) {
           firstDataSent = true;
@@ -821,7 +839,8 @@ export default function App() {
         }
       },
       opts.viewerUsername,
-      opts.mode || 'auto'
+      opts.mode || 'auto',
+      opts.resume
     );
     await persistChain;
 
@@ -854,6 +873,8 @@ export default function App() {
             : false,
         expectedFollowers: res.expectedFollowers,
         expectedFollowing: res.expectedFollowing,
+        followersNextMaxId: res.followersNextMaxId,
+        followingNextMaxId: res.followingNextMaxId,
       }, true);
       await persistChain;
     }
@@ -1367,7 +1388,7 @@ export default function App() {
     showToast('Exported local vault JSON');
   };
 
-  const handleFetchFollows = async (mode: 'auto' | 'interactive' = 'auto') => {
+  const handleFetchFollows = async (mode: 'auto' | 'interactive' = 'auto', forceFresh = false) => {
     if (!activeVault || isFetchingFollows) return;
     if (!isAndroidApp()) {
       const msg = 'Follow check from your live Instagram session requires the Android app.';
@@ -1390,12 +1411,39 @@ export default function App() {
       return;
     }
     const accountKey = activeVault.accountKey;
+    const prevMeta = activeVault.followCheckMeta;
+    const prevFollowers = activeVault.followers || [];
+    const prevFollowing = activeVault.following || [];
+    const canResume =
+      !forceFresh &&
+      (prevFollowers.length > 0 || prevFollowing.length > 0) &&
+      Boolean(
+        prevMeta?.followersComplete === false ||
+          prevMeta?.followingComplete === false ||
+          prevMeta?.followersNextMaxId ||
+          prevMeta?.followingNextMaxId ||
+          (prevMeta?.expectedFollowers && prevFollowers.length < Math.floor(prevMeta.expectedFollowers * 0.9)) ||
+          (prevMeta?.expectedFollowing && prevFollowing.length < Math.floor(prevMeta.expectedFollowing * 0.9))
+      );
+    const resumeState: FollowListsResumeState | null = canResume
+      ? {
+          followers: prevFollowers,
+          following: prevFollowing,
+          followersComplete: prevMeta?.followersComplete,
+          followingComplete: prevMeta?.followingComplete,
+          expectedFollowers: prevMeta?.expectedFollowers,
+          expectedFollowing: prevMeta?.expectedFollowing,
+          followersNextMaxId: prevMeta?.followersNextMaxId,
+          followingNextMaxId: prevMeta?.followingNextMaxId,
+        }
+      : null;
     setFollowError(null);
     setIsFetchingFollows(true);
     try {
       const res = await syncFollowLists(accountKey, cookie, {
         viewerUsername: activeVault.username,
         mode,
+        resume: resumeState,
       });
       setVaults(await listSavedVaults());
       if (res.followers.length === 0 && res.following.length === 0) {
@@ -1719,8 +1767,9 @@ export default function App() {
                   progress={followProgress}
                   isRefreshing={isFetchingFollows}
                   error={followError}
-                  onRefresh={() => void handleFetchFollows('auto')}
-                  onOpenPage={() => void handleFetchFollows('interactive')}
+                  onRefresh={() => void handleFetchFollows('auto', false)}
+                  onRestart={() => void handleFetchFollows('auto', true)}
+                  onOpenPage={() => void handleFetchFollows('interactive', false)}
                 />
               )}
 
