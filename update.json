@@ -1,13 +1,13 @@
 {
-  "versionCode": 19,
-  "versionName": "2.8.7",
-  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.7/instaone-v2.8.7.apk",
+  "versionCode": 21,
+  "versionName": "2.8.8",
+  "apkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/download/v2.8.8/instaone-v2.8.8.apk",
   "latestApkUrl": "https://github.com/prashanth-karanam/reel-wrapped/releases/latest/download/instaone.apk",
-  "message": "InstaOne v2.8.7: Eliminate fake Follow Check rows and finish full cursor pagination",
+  "message": "InstaOne v2.8.8: Simplify mobile bottom tabs to 4 labeled items with a More menu",
   "notes": [
+    "Simplify mobile bottom tabs to 4 labeled items with a More menu",
+    "chore: publish update.json for v2.8.7 [skip ci]",
     "Eliminate fake Follow Check rows and finish full cursor pagination",
-    "chore: publish update.json for v2.8.6 [skip ci]",
-    "Scrape follow lists from real Instagram page and harden native auto-updates",
-    "chore: publish update.json for v2.8.5 [skip ci]"
+    "chore: publish update.json for v2.8.6 [skip ci]"
   ]
 }
