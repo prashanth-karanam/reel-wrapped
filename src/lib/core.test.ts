@@ -47,7 +47,7 @@ import { computeHasMoreHistory, threadItemsFromDetail } from './androidGraphql';
 import { buildFriendsFromDirectInbox, friendNeedsDeepScan } from './directInboxParser';
 import { parseHtmlExportDate, parseInstagramHtmlExport } from './htmlExportParser';
 import { mergeLegacyItems } from './vaultDb';
-import { buildFollowCheck, mergeFollowUsers } from './followCheck';
+import { buildFollowCheck, evaluateFollowCheckStatus, mergeFollowUsers } from './followCheck';
 import {
   compareVersionNames,
   parseLatestReleasePayload,
@@ -1119,4 +1119,46 @@ test('compareVersionNames and parseLatestReleasePayload detect GitHub release up
     ),
     null
   );
+});
+
+test('evaluateFollowCheckStatus detects truncated following/followers and live refreshes', () => {
+  const truncated = evaluateFollowCheckStatus(
+    149,
+    50,
+    { expectedFollowers: 150, expectedFollowing: 180, followersComplete: true, followingComplete: false },
+    false
+  );
+  assert.equal(truncated.incompleteFollowers, false);
+  assert.equal(truncated.incompleteFollowing, true);
+  assert.equal(truncated.isIncomplete, true);
+  assert.equal(truncated.canTrustDiff, false);
+  assert.deepEqual(truncated.partialReasons, ['following (50 of 180)']);
+
+  const underExpectedWithoutFlag = evaluateFollowCheckStatus(
+    149,
+    50,
+    { expectedFollowing: 120 },
+    false
+  );
+  assert.equal(underExpectedWithoutFlag.incompleteFollowing, true);
+  assert.equal(underExpectedWithoutFlag.canTrustDiff, false);
+
+  const refreshing = evaluateFollowCheckStatus(
+    149,
+    150,
+    { expectedFollowers: 150, expectedFollowing: 150, followersComplete: true, followingComplete: true },
+    true
+  );
+  assert.equal(refreshing.isIncomplete, false);
+  assert.equal(refreshing.canTrustDiff, false);
+
+  const complete = evaluateFollowCheckStatus(
+    149,
+    148,
+    { expectedFollowers: 152, expectedFollowing: 150, followersComplete: true, followingComplete: true },
+    false
+  );
+  assert.equal(complete.isIncomplete, false);
+  assert.equal(complete.canTrustDiff, true);
+  assert.deepEqual(complete.partialReasons, []);
 });

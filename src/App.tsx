@@ -718,23 +718,43 @@ export default function App() {
     const apply = (
       followers: FollowUser[],
       following: FollowUser[],
-      meta?: AccountVault['followCheckMeta']
+      meta?: AccountVault['followCheckMeta'],
+      isFinal = false
     ) => {
       persistChain = persistChain
         .then(async () => {
           if (followers.length === 0 && following.length === 0 && !meta) return;
           const latest = (await loadAccountVault(accountKey)) || null;
           if (!latest) return;
-          const nextFollowers = followers.length > 0 ? followers : (latest.followers || []);
-          const nextFollowing = following.length > 0 ? following : (latest.following || []);
+          const hasFreshFollowers = followers.length > 0;
+          const hasFreshFollowing = following.length > 0;
+          const nextFollowers = hasFreshFollowers ? followers : (latest.followers || []);
+          const nextFollowing = hasFreshFollowing ? following : (latest.following || []);
+          const prevMeta = latest.followCheckMeta || {};
+          const nextMeta: NonNullable<AccountVault['followCheckMeta']> = {
+            ...prevMeta,
+            updatedAt: Date.now(),
+          };
+          if (meta) {
+            if (typeof meta.expectedFollowers === 'number' && meta.expectedFollowers > 0) {
+              nextMeta.expectedFollowers = meta.expectedFollowers;
+            }
+            if (typeof meta.expectedFollowing === 'number' && meta.expectedFollowing > 0) {
+              nextMeta.expectedFollowing = meta.expectedFollowing;
+            }
+            if (hasFreshFollowers || (isFinal && typeof meta.followersComplete === 'boolean')) {
+              nextMeta.followersComplete = hasFreshFollowers ? meta.followersComplete : false;
+            }
+            if (hasFreshFollowing || (isFinal && typeof meta.followingComplete === 'boolean')) {
+              nextMeta.followingComplete = hasFreshFollowing ? meta.followingComplete : false;
+            }
+          }
           const updated: AccountVault = {
             ...latest,
             updatedAt: Date.now(),
             followers: nextFollowers,
             following: nextFollowing,
-            followCheckMeta: meta
-              ? { ...(latest.followCheckMeta || {}), ...meta, updatedAt: Date.now() }
-              : latest.followCheckMeta,
+            followCheckMeta: nextMeta,
           };
           await saveAccountVault(updated);
           setActiveVault((prev) => (prev && prev.accountKey === accountKey ? updated : prev));
@@ -752,7 +772,7 @@ export default function App() {
           followingComplete: partial.followingComplete,
           expectedFollowers: partial.expectedFollowers,
           expectedFollowing: partial.expectedFollowing,
-        });
+        }, false);
         if (!firstDataSent && partial.followers.length > 0 && partial.following.length > 0) {
           firstDataSent = true;
           opts.onFirstData?.();
@@ -767,12 +787,16 @@ export default function App() {
     if (gotAny) {
       apply(res.followers, res.following, {
         followersComplete:
-          typeof res.followersComplete === 'boolean' ? res.followersComplete : res.complete,
+          res.followers.length > 0
+            ? (typeof res.followersComplete === 'boolean' ? res.followersComplete : res.complete)
+            : false,
         followingComplete:
-          typeof res.followingComplete === 'boolean' ? res.followingComplete : res.complete,
+          res.following.length > 0
+            ? (typeof res.followingComplete === 'boolean' ? res.followingComplete : res.complete)
+            : false,
         expectedFollowers: res.expectedFollowers,
         expectedFollowing: res.expectedFollowing,
-      });
+      }, true);
       await persistChain;
     }
     return res;
@@ -1380,28 +1404,6 @@ export default function App() {
             </span>
           </button>
 
-          {activeVault && (
-            <nav aria-label="Primary views" className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-              {navItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                      active
-                        ? 'text-slate-900 border-rose-600 font-semibold'
-                        : 'border-transparent hover:text-slate-900'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </nav>
-          )}
-
           <div className="flex items-center gap-2 shrink-0">
             <DiscordLink />
 
@@ -1445,7 +1447,7 @@ export default function App() {
       </header>
 
       {/* Main Content Workspace */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 md:pb-10">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-24 lg:pb-10">
         {isLoadingBoot ? (
           <div className="py-20 text-center text-sm text-slate-500">
             Loading local vault...
@@ -1458,10 +1460,10 @@ export default function App() {
             errorMessage={errorMessage}
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-start">
-            {/* Desktop Left Sidebar */}
-            <aside className="hidden md:block md:col-span-3 lg:col-span-3 sticky top-20 space-y-6">
-              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1">
+          <div className="flex flex-col lg:flex-row gap-8 items-start">
+            {/* Desktop Left Sidebar (large screens & landscape tablets only) */}
+            <aside className="hidden lg:block w-60 xl:w-64 shrink-0 sticky top-20 space-y-6">
+              <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-1">
                 {navItems.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
@@ -1470,7 +1472,7 @@ export default function App() {
                       key={item.id}
                       type="button"
                       onClick={() => setActiveTab(item.id)}
-                      className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer ${
+                      className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 whitespace-nowrap transition-colors cursor-pointer ${
                         active
                           ? 'bg-slate-900 text-white'
                           : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -1483,7 +1485,7 @@ export default function App() {
                 })}
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
                 <div className="space-y-0.5">
                   <div className="text-xs text-slate-500">Active Vault</div>
                   <div className="text-sm font-display font-bold text-slate-900 truncate">
@@ -1493,21 +1495,24 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => globalFileInputRef.current?.click()}
-                  className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+                  className="w-full py-2 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.98] cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span>Import JSON or ZIP</span>
                 </button>
                 <DiscordLink variant="pill" className="w-full" />
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <span className="text-[11px] font-mono text-slate-400">v{APP_VERSION_NAME}</span>
+                <div className="pt-2.5 border-t border-slate-100 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-slate-400">Version</span>
+                    <span className="text-[11px] font-mono text-slate-500">v{APP_VERSION_NAME}</span>
+                  </div>
                   <button
                     type="button"
                     disabled={isCheckingUpdate}
                     onClick={() => void runUpdateCheck(true)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-[0.98]"
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-[11px] font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-all active:scale-[0.98]"
                   >
-                    <RefreshCw className={`w-3 h-3 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3 h-3 shrink-0 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
                     <span>{isCheckingUpdate ? 'Checking...' : 'Check for updates'}</span>
                   </button>
                 </div>
@@ -1516,9 +1521,9 @@ export default function App() {
             </aside>
 
             {/* Primary Content Viewport */}
-            <div key={activeTab} className="anim-view md:col-span-9 lg:col-span-9 min-w-0 space-y-3">
+            <div key={activeTab} className="anim-view flex-1 w-full min-w-0 space-y-3">
               {activeMoreTab && (
-                <div className="md:hidden flex flex-wrap items-center gap-1.5">
+                <div className="lg:hidden flex flex-wrap items-center gap-1.5">
                   {mobileMoreTabs.map((item) => {
                     const Icon = item.icon;
                     const active = activeTab === item.id;
@@ -1657,10 +1662,10 @@ export default function App() {
         <SiteFooter />
       </main>
 
-      {/* Mobile Bottom Nav (4 clean labeled tabs + More sheet) */}
+      {/* Mobile & Tablet Bottom Nav (4 clean labeled tabs + More sheet) */}
       {activeVault && isMoreTabsOpen && (
         <div
-          className="md:hidden fixed inset-0 z-30 bg-slate-950/30 backdrop-blur-[1px]"
+          className="lg:hidden fixed inset-0 z-30 bg-slate-950/30 backdrop-blur-[1px]"
           onClick={() => setIsMoreTabsOpen(false)}
         >
           <div
@@ -1668,7 +1673,7 @@ export default function App() {
             aria-label="More views"
             onClick={(e) => e.stopPropagation()}
             style={{ bottom: 'calc(4.5rem + env(safe-area-inset-bottom, 0px))' }}
-            className="anim-pop fixed left-3 right-3 bg-white border border-slate-200 rounded-2xl p-3 shadow-2xl grid grid-cols-2 gap-2"
+            className="anim-pop fixed left-3 right-3 max-w-lg mx-auto bg-white border border-slate-200 rounded-2xl p-3 shadow-2xl grid grid-cols-2 gap-2"
           >
             {mobileMoreTabs.map((item) => {
               const Icon = item.icon;
@@ -1707,40 +1712,42 @@ export default function App() {
         <nav
           aria-label="Mobile navigation"
           data-tour="tabs"
-          className="app-safe-bottom md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-2 py-1.5 grid grid-cols-4 gap-1"
+          className="app-safe-bottom lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 px-2 py-1.5"
         >
-          {mobilePrimaryTabs.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectTab(item.id)}
-                aria-label={item.label}
-                aria-current={active ? 'page' : undefined}
-                className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                  active ? 'text-rose-600 bg-rose-50' : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span className="leading-tight">{item.label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setIsMoreTabsOpen((open) => !open)}
-            aria-label="More views"
-            aria-expanded={isMoreTabsOpen}
-            aria-current={activeMoreTab ? 'page' : undefined}
-            className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-              activeMoreTab || isMoreTabsOpen ? 'text-rose-600 bg-rose-50' : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <LayoutGrid className="w-4 h-4" />
-            <span className="leading-tight">{activeMoreTab ? activeMoreTab.shortLabel : 'More'}</span>
-          </button>
+          <div className="max-w-lg mx-auto grid grid-cols-4 gap-1">
+            {mobilePrimaryTabs.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectTab(item.id)}
+                  aria-label={item.label}
+                  aria-current={active ? 'page' : undefined}
+                  className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                    active ? 'text-rose-600 bg-rose-50' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span className="leading-tight">{item.label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setIsMoreTabsOpen((open) => !open)}
+              aria-label="More views"
+              aria-expanded={isMoreTabsOpen}
+              aria-current={activeMoreTab ? 'page' : undefined}
+              className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                activeMoreTab || isMoreTabsOpen ? 'text-rose-600 bg-rose-50' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4" />
+              <span className="leading-tight">{activeMoreTab ? activeMoreTab.shortLabel : 'More'}</span>
+            </button>
+          </div>
         </nav>
       )}
 
@@ -1858,7 +1865,7 @@ export default function App() {
       {toastMessage && (
         <div
           role="status"
-          className="anim-toast fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg"
+          className="anim-toast fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-medium shadow-lg"
         >
           {toastMessage}
         </div>

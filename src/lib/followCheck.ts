@@ -1,9 +1,56 @@
-import type { FollowUser } from '../types/reel';
+import type { AccountVault, FollowUser } from '../types/reel';
 
 export interface FollowCheckResult {
   notFollowingBack: FollowUser[];
   notFollowedBack: FollowUser[];
   mutuals: FollowUser[];
+}
+
+export interface FollowCheckStatus {
+  incompleteFollowers: boolean;
+  incompleteFollowing: boolean;
+  isIncomplete: boolean;
+  partialReasons: string[];
+  canTrustDiff: boolean;
+}
+
+export function evaluateFollowCheckStatus(
+  followersCount: number,
+  followingCount: number,
+  meta?: AccountVault['followCheckMeta'],
+  isRefreshing = false
+): FollowCheckStatus {
+  const expF = meta?.expectedFollowers || 0;
+  const expG = meta?.expectedFollowing || 0;
+  const incompleteFollowers = Boolean(
+    meta?.followersComplete === false || (expF > 0 && followersCount < Math.floor(expF * 0.9))
+  );
+  const incompleteFollowing = Boolean(
+    meta?.followingComplete === false || (expG > 0 && followingCount < Math.floor(expG * 0.9))
+  );
+  const partialReasons: string[] = [];
+  if (incompleteFollowers) {
+    partialReasons.push(
+      expF > 0
+        ? `followers (${followersCount.toLocaleString()} of ${expF.toLocaleString()})`
+        : `followers (${followersCount.toLocaleString()} loaded)`
+    );
+  }
+  if (incompleteFollowing) {
+    partialReasons.push(
+      expG > 0
+        ? `following (${followingCount.toLocaleString()} of ${expG.toLocaleString()})`
+        : `following (${followingCount.toLocaleString()} loaded)`
+    );
+  }
+  const isIncomplete = incompleteFollowers || incompleteFollowing;
+  return {
+    incompleteFollowers,
+    incompleteFollowing,
+    isIncomplete,
+    partialReasons,
+    canTrustDiff: !isRefreshing && !isIncomplete,
+  };
 }
 
 function handleOf(u: FollowUser): string {

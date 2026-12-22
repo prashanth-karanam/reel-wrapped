@@ -2898,6 +2898,21 @@ public class MainActivity extends Activity {
             }
 
             @JavascriptInterface
+            public void setExactExpectedCounts(int followersCount, int followingCount) {
+                if (settled.get() || followScanFinished) return;
+                boolean changed = false;
+                if (followersCount > 0 && followExpectedFollowers != followersCount) {
+                    followExpectedFollowers = followersCount;
+                    changed = true;
+                }
+                if (followingCount > 0 && followExpectedFollowing != followingCount) {
+                    followExpectedFollowing = followingCount;
+                    changed = true;
+                }
+                if (changed) updateFollowDialogStatus(null);
+            }
+
+            @JavascriptInterface
             public void setUsername(String resolvedName) {
                 if (resolvedName == null) return;
                 String cleaned = resolvedName.replace("@", "").trim();
@@ -3102,17 +3117,64 @@ public class MainActivity extends Activity {
                 followingHasMore: null,
                 followersNextMaxId: '',
                 followingNextMaxId: '',
+                followersSeen: {},
+                followingSeen: {},
                 followersCount: 0,
                 followingCount: 0,
+                followersApiPages: 0,
+                followingApiPages: 0,
                 expectedFollowers: 0,
                 expectedFollowing: 0,
+                expectedExact: false,
+                headers: {
+                  appId: '936619743392459',
+                  asbdId: '359341',
+                  claim: ''
+                },
                 rateLimited: false,
                 rateMsg: ''
               };
+              function captureHeaderValue(name, val){
+                if (!name || !val) return;
+                var n = String(name).toLowerCase();
+                var v = String(val).trim();
+                if (!v) return;
+                var h = window.__rwFollowNet.headers;
+                if (n === 'x-ig-app-id') h.appId = v;
+                else if (n === 'x-asbd-id') h.asbdId = v;
+                else if (n === 'x-ig-www-claim' && v !== '0') h.claim = v;
+              }
+              function captureHeadersObj(headers){
+                if (!headers) return;
+                try {
+                  if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+                    headers.forEach(function(v, k){ captureHeaderValue(k, v); });
+                  } else if (Array.isArray(headers)) {
+                    for (var i = 0; i < headers.length; i++) {
+                      if (headers[i] && headers[i].length >= 2) captureHeaderValue(headers[i][0], headers[i][1]);
+                    }
+                  } else if (typeof headers === 'object') {
+                    for (var k in headers) {
+                      if (Object.prototype.hasOwnProperty.call(headers, k)) captureHeaderValue(k, headers[k]);
+                    }
+                  }
+                } catch (e) {}
+              }
+              function captureClaimFromResponse(res){
+                try {
+                  if (!res || !res.headers || !res.headers.get) return;
+                  var c = res.headers.get('x-ig-set-www-claim');
+                  if (c && c.trim() && c.trim() !== '0') {
+                    window.__rwFollowNet.headers.claim = c.trim();
+                  }
+                } catch (e) {}
+              }
               function mapUser(u){
                 if (!u || typeof u !== 'object') return null;
                 var username = String(u.username || '').replace(/^@/, '').trim();
                 if (!username || !/^[A-Za-z0-9._]{1,35}$/.test(username)) return null;
+                var viewer = String(window.__rwFollowUsername || '').replace(/^@/, '').toLowerCase();
+                if (viewer && username.toLowerCase() === viewer) return null;
                 return {
                   username: username,
                   fullName: String(u.full_name || u.fullName || ''),
@@ -3121,30 +3183,51 @@ public class MainActivity extends Activity {
                 };
               }
               function pushUsers(kind, arr){
-                if (!Array.isArray(arr) || arr.length === 0) return;
+                if (!Array.isArray(arr) || arr.length === 0) return 0;
+                var net = window.__rwFollowNet;
+                var seen = kind === 'following' ? net.followingSeen : net.followersSeen;
                 var mapped = [];
                 for (var i = 0; i < arr.length; i++) {
                   var raw = arr[i];
                   var node = (raw && typeof raw === 'object' && raw.node) ? raw.node : raw;
                   var u = mapUser(node);
-                  if (u) mapped.push(u);
+                  if (!u) continue;
+                  var key = u.username.toLowerCase();
+                  if (seen[key]) continue;
+                  seen[key] = 1;
+                  mapped.push(u);
                 }
-                if (mapped.length > 0) {
-                  if (kind === 'following') window.__rwFollowNet.followingCount += mapped.length;
-                  else window.__rwFollowNet.followersCount += mapped.length;
-                  if (window.RWFollow && window.RWFollow.addUsers) {
-                    try { window.RWFollow.addUsers(kind, JSON.stringify(mapped)); } catch (e) {}
-                  }
+                if (kind === 'following') net.followingCount = Object.keys(seen).length;
+                else net.followersCount = Object.keys(seen).length;
+                if (mapped.length > 0 && window.RWFollow && window.RWFollow.addUsers) {
+                  try { window.RWFollow.addUsers(kind, JSON.stringify(mapped)); } catch (e) {}
                 }
+                return mapped.length;
               }
-              function reportExpected(fc, gc){
+              function reportExpected(fc, gc, exact){
                 var net = window.__rwFollowNet;
-                if (fc > 0 && !net.expectedFollowers) net.expectedFollowers = fc;
-                if (gc > 0 && !net.expectedFollowing) net.expectedFollowing = gc;
-                if ((fc > 0 || gc > 0) && window.RWFollow && window.RWFollow.setExpectedCounts) {
-                  try { window.RWFollow.setExpectedCounts(net.expectedFollowers, net.expectedFollowing); } catch (e) {}
+                var changed = false;
+                if (fc > 0 && (exact || !net.expectedFollowers)) {
+                  net.expectedFollowers = fc;
+                  changed = true;
+                }
+                if (gc > 0 && (exact || !net.expectedFollowing)) {
+                  net.expectedFollowing = gc;
+                  changed = true;
+                }
+                if (exact && (fc > 0 || gc > 0)) net.expectedExact = true;
+                if (changed && window.RWFollow) {
+                  try {
+                    if (exact && window.RWFollow.setExactExpectedCounts) {
+                      window.RWFollow.setExactExpectedCounts(net.expectedFollowers, net.expectedFollowing);
+                    } else if (window.RWFollow.setExpectedCounts) {
+                      window.RWFollow.setExpectedCounts(net.expectedFollowers, net.expectedFollowing);
+                    }
+                  } catch (e) {}
                 }
               }
+              window.__rwFollowPushUsers = pushUsers;
+              window.__rwFollowReportExpected = reportExpected;
               function extractFriendlyName(body){
                 if (!body) return '';
                 if (typeof body === 'string') {
@@ -3158,7 +3241,7 @@ public class MainActivity extends Activity {
               }
               function inspectResponse(url, status, text, friendlyName){
                 var u = String(url || '');
-                if (u.indexOf('/friendships/') < 0 && u.indexOf('/graphql') < 0) return;
+                if (u.indexOf('/friendships/') < 0 && u.indexOf('/graphql') < 0 && u.indexOf('/users/web_profile_info') < 0) return;
                 if (status === 429) {
                   window.__rwFollowNet.rateLimited = true;
                   window.__rwFollowNet.rateMsg = 'Instagram rate-limited this page (HTTP 429). Wait 2 minutes or tap Open IG page.';
@@ -3173,16 +3256,38 @@ public class MainActivity extends Activity {
                 try { json = JSON.parse(text); } catch (e) { return; }
                 if (!json || typeof json !== 'object') return;
 
+                if (u.indexOf('/users/web_profile_info') >= 0) {
+                  var pu = json.data && json.data.user;
+                  if (pu && typeof pu === 'object') {
+                    var efc = pu.edge_followed_by && typeof pu.edge_followed_by.count === 'number' ? pu.edge_followed_by.count : Number(pu.follower_count || 0);
+                    var egc = pu.edge_follow && typeof pu.edge_follow.count === 'number' ? pu.edge_follow.count : Number(pu.following_count || 0);
+                    if (efc > 0 || egc > 0) reportExpected(efc, egc, true);
+                  }
+                  return;
+                }
+
                 // Exact REST friendships endpoint: /api/v1/friendships/<pk>/(followers|following)/
                 var restMatch = u.match(/\\/api\\/v1\\/friendships\\/(\\d+)\\/(followers|following)(?:\\/|\\?|$)/i);
-                if (restMatch && Array.isArray(json.users)) {
+                if (restMatch) {
                   var reqPk = restMatch[1];
                   var viewerPk = String(window.__rwFollowPk || '').trim();
                   if (viewerPk && reqPk && reqPk !== viewerPk) return;
                   var kind = restMatch[2].toLowerCase();
+                  if (status !== 200 || json.status === 'fail' || !Array.isArray(json.users)) return;
+                  if (kind === 'followers') window.__rwFollowNet.followersApiPages += 1;
+                  else window.__rwFollowNet.followingApiPages += 1;
                   pushUsers(kind, json.users);
-                  var nextId = json.next_max_id ? String(json.next_max_id) : '';
-                  var more = Boolean(nextId) && json.big_list !== false && json.users.length > 0;
+                  var prevMaxId = kind === 'followers'
+                    ? window.__rwFollowNet.followersNextMaxId
+                    : window.__rwFollowNet.followingNextMaxId;
+                  var nextId = (json.next_max_id !== undefined && json.next_max_id !== null)
+                    ? String(json.next_max_id).trim()
+                    : '';
+                  var more = Boolean(nextId)
+                    && json.big_list !== false
+                    && json.has_more !== false
+                    && json.users.length > 0
+                    && nextId !== prevMaxId;
                   if (kind === 'followers') {
                     window.__rwFollowNet.followersHasMore = more;
                     window.__rwFollowNet.followersNextMaxId = more ? nextId : '';
@@ -3195,13 +3300,17 @@ public class MainActivity extends Activity {
                 if (u.indexOf('/graphql') < 0) return;
 
                 var fn = String(friendlyName || '').toLowerCase();
-                if (fn && (fn.indexOf('suggest') >= 0 || fn.indexOf('chaining') >= 0 || fn.indexOf('mutual') >= 0 || fn.indexOf('discover') >= 0)) {
+                if (fn && (
+                  fn.indexOf('suggest') >= 0 || fn.indexOf('chaining') >= 0 || fn.indexOf('mutual') >= 0
+                  || fn.indexOf('discover') >= 0 || fn.indexOf('similar') >= 0 || fn.indexOf('recommended') >= 0
+                  || fn.indexOf('ayml') >= 0 || fn.indexOf('comment') >= 0 || fn.indexOf('reel') >= 0
+                  || fn.indexOf('storie') >= 0 || fn.indexOf('feed') >= 0
+                )) {
                   return;
                 }
-                var reqKind = '';
-                if (fn.indexOf('follower') >= 0) reqKind = 'followers';
-                else if (fn.indexOf('following') >= 0) reqKind = 'following';
 
+                var vname = String(window.__rwFollowUsername || '').replace(/^@/, '').toLowerCase();
+                var vpk = String(window.__rwFollowPk || '').trim();
                 var stack = [{ obj: json, hint: '' }];
                 var steps = 0;
                 while (stack.length > 0 && steps < 3000) {
@@ -3215,36 +3324,36 @@ public class MainActivity extends Activity {
                     }
                     continue;
                   }
-                  if (typeof o.follower_count === 'number' || typeof o.following_count === 'number') {
-                    var uname = String(o.username || '').toLowerCase();
-                    var vname = String(window.__rwFollowUsername || '').replace(/^@/, '').toLowerCase();
-                    var vpk = String(window.__rwFollowPk || '').trim();
-                    var opk = String(o.pk || o.id || '');
-                    if ((vname && uname === vname) || (vpk && opk === vpk)) {
-                      reportExpected(Number(o.follower_count || 0), Number(o.following_count || 0));
-                    }
+                  var uname = String(o.username || '').toLowerCase();
+                  var opk = String(o.pk || o.id || '');
+                  var isViewerObj = (vname && uname === vname) || (vpk && opk === vpk);
+                  if (isViewerObj) {
+                    var fc = typeof o.follower_count === 'number'
+                      ? o.follower_count
+                      : (o.edge_followed_by && typeof o.edge_followed_by.count === 'number' ? o.edge_followed_by.count : 0);
+                    var gc = typeof o.following_count === 'number'
+                      ? o.following_count
+                      : (o.edge_follow && typeof o.edge_follow.count === 'number' ? o.edge_follow.count : 0);
+                    if (fc > 0 || gc > 0) reportExpected(fc, gc, true);
                   }
                   for (var k in o) {
                     if (!Object.prototype.hasOwnProperty.call(o, k)) continue;
                     var lk = k.toLowerCase();
-                    if (lk.indexOf('suggest') >= 0 || lk.indexOf('chaining') >= 0 || lk.indexOf('discover') >= 0 || lk.indexOf('ayml') >= 0 || lk.indexOf('mutual') >= 0) continue;
+                    if (lk.indexOf('suggest') >= 0 || lk.indexOf('chaining') >= 0 || lk.indexOf('discover') >= 0 || lk.indexOf('ayml') >= 0 || lk.indexOf('mutual') >= 0 || lk.indexOf('similar') >= 0) continue;
                     var v = o[k];
                     if (!v || typeof v !== 'object') continue;
                     var nextHint = cur.hint;
-                    if (lk === 'edge_followed_by' || lk === 'xdt_api__v1__friendships__followers' || lk === 'xdt_api__v1__friendships__followers_v2' || lk === 'followers') {
+                    if (lk === 'edge_followed_by' || lk === 'xdt_api__v1__friendships__followers' || lk === 'xdt_api__v1__friendships__followers_v2') {
                       nextHint = 'followers';
-                    } else if (lk === 'edge_follow' || lk === 'xdt_api__v1__friendships__following' || lk === 'xdt_api__v1__friendships__following_v2' || lk === 'following') {
+                    } else if (lk === 'edge_follow' || lk === 'xdt_api__v1__friendships__following' || lk === 'xdt_api__v1__friendships__following_v2') {
                       nextHint = 'following';
-                    } else if (reqKind && (lk.indexOf('friendships') >= 0)) {
-                      nextHint = reqKind;
                     }
                     if (k === 'edges' && Array.isArray(v) && nextHint) {
                       pushUsers(nextHint, v);
-                    } else if (k === 'users' && Array.isArray(v) && (nextHint || reqKind)) {
-                      pushUsers(nextHint || reqKind, v);
-                    } else if (k === 'page_info' && v && typeof v.has_next_page === 'boolean' && (nextHint || reqKind)) {
-                      var hk = nextHint || reqKind;
-                      if (hk === 'followers') window.__rwFollowNet.followersHasMore = v.has_next_page;
+                    } else if (k === 'users' && Array.isArray(v) && nextHint) {
+                      pushUsers(nextHint, v);
+                    } else if (k === 'page_info' && v && typeof v.has_next_page === 'boolean' && nextHint) {
+                      if (nextHint === 'followers') window.__rwFollowNet.followersHasMore = v.has_next_page;
                       else window.__rwFollowNet.followingHasMore = v.has_next_page;
                     } else {
                       stack.push({ obj: v, hint: nextHint });
@@ -3255,14 +3364,20 @@ public class MainActivity extends Activity {
               if (window.fetch) {
                 var origFetch = window.fetch;
                 window.fetch = function(input, init){
+                  var isInternal = Boolean(init && init.__rwInternal);
                   var url = typeof input === 'string' ? input : (input && input.url) || '';
+                  if (!isInternal) {
+                    if (init && init.headers) captureHeadersObj(init.headers);
+                    if (input && input.headers) captureHeadersObj(input.headers);
+                  }
                   var fn = extractFriendlyName(init && init.body);
                   if (!fn && init && init.headers && typeof init.headers === 'object') {
                     fn = init.headers['X-FB-Friendly-Name'] || init.headers['x-fb-friendly-name'] || '';
                   }
                   return origFetch.apply(this, arguments).then(function(res){
                     try {
-                      if (url && (url.indexOf('/friendships/') >= 0 || url.indexOf('/graphql') >= 0)) {
+                      captureClaimFromResponse(res);
+                      if (!isInternal && url && (url.indexOf('/friendships/') >= 0 || url.indexOf('/graphql') >= 0 || url.indexOf('/users/web_profile_info') >= 0)) {
                         var st = res.status;
                         res.clone().text().then(function(t){ inspectResponse(url, st, t, fn); }).catch(function(){});
                       }
@@ -3281,6 +3396,7 @@ public class MainActivity extends Activity {
                   return origOpen.apply(this, arguments);
                 };
                 XMLHttpRequest.prototype.setRequestHeader = function(k, v){
+                  captureHeaderValue(k, v);
                   if (k && String(k).toLowerCase() === 'x-fb-friendly-name') {
                     this.__rwFollowFn = String(v || '');
                   }
@@ -3293,8 +3409,12 @@ public class MainActivity extends Activity {
                   }
                   xhr.addEventListener('load', function(){
                     try {
+                      var claim = xhr.getResponseHeader && xhr.getResponseHeader('x-ig-set-www-claim');
+                      if (claim && claim.trim() && claim.trim() !== '0') {
+                        window.__rwFollowNet.headers.claim = claim.trim();
+                      }
                       var url = xhr.__rwFollowUrl || '';
-                      if (url.indexOf('/friendships/') >= 0 || url.indexOf('/graphql') >= 0) {
+                      if (url.indexOf('/friendships/') >= 0 || url.indexOf('/graphql') >= 0 || url.indexOf('/users/web_profile_info') >= 0) {
                         inspectResponse(url, xhr.status, xhr.responseText || '', xhr.__rwFollowFn || '');
                       }
                     } catch (e) {}
@@ -3324,7 +3444,16 @@ public class MainActivity extends Activity {
                   noGrowthTicks: 0,
                   scrolls: 0,
                   clickedTab: false,
+                  expectedFetched: false,
                   cursorBusy: false,
+                  cursorPageSize: 50,
+                  cursorSeen: {},
+                  cursorAttempts: {},
+                  cursorFails: 0,
+                  cursorDone: false,
+                  cursorFailed: false,
+                  cursorErrorMsg: '',
+                  cursorNextAt: 0,
                   doneSent: false
                 };
               }
@@ -3347,15 +3476,80 @@ public class MainActivity extends Activity {
                 return Math.round(val);
               }
               function readProfileCounts(){
+                var net = window.__rwFollowNet || {};
+                if (net.expectedExact) return;
                 var fc = 0;
                 var gc = 0;
                 var fLink = document.querySelector('a[href*="/followers"]');
                 var gLink = document.querySelector('a[href*="/following"]');
                 if (fLink) fc = parseHumanCount(fLink.innerText || fLink.textContent || '');
                 if (gLink) gc = parseHumanCount(gLink.innerText || gLink.textContent || '');
-                if ((fc > 0 || gc > 0) && window.RWFollow && window.RWFollow.setExpectedCounts) {
-                  try { window.RWFollow.setExpectedCounts(fc, gc); } catch (e) {}
+                if (fc <= 0 || gc <= 0) {
+                  var metaDesc = document.querySelector('meta[name="description"]');
+                  var md = metaDesc ? String(metaDesc.getAttribute('content') || '') : '';
+                  if (md) {
+                    if (fc <= 0) {
+                      var fm = md.match(/([0-9.,]+[kKmM]?)\\s+Followers?/i);
+                      if (fm) fc = parseHumanCount(fm[1]);
+                    }
+                    if (gc <= 0) {
+                      var gm = md.match(/([0-9.,]+[kKmM]?)\\s+Following/i);
+                      if (gm) gc = parseHumanCount(gm[1]);
+                    }
+                  }
                 }
+                if ((fc > 0 || gc > 0) && window.__rwFollowReportExpected) {
+                  window.__rwFollowReportExpected(fc, gc, false);
+                }
+              }
+              function igApiHeaders(){
+                var netHeaders = (window.__rwFollowNet && window.__rwFollowNet.headers) || {};
+                var claim = netHeaders.claim || '';
+                if (!claim) {
+                  try { claim = sessionStorage.getItem('www-claim-v2') || '0'; } catch (e) { claim = '0'; }
+                }
+                return {
+                  'accept': '*/*',
+                  'x-ig-app-id': netHeaders.appId || '936619743392459',
+                  'x-asbd-id': netHeaders.asbdId || '359341',
+                  'x-ig-www-claim': claim || '0',
+                  'x-requested-with': 'XMLHttpRequest',
+                  'x-csrftoken': ck('csrftoken')
+                };
+              }
+              async function fetchExpectedCountsIfMissing(){
+                var st = window.__rwFollowDomState;
+                var net = window.__rwFollowNet || {};
+                if (st.expectedFetched || net.expectedExact) return;
+                var uname = String(window.__rwFollowUsername || '').replace(/^@/, '').trim();
+                var pk = ck('ds_user_id') || window.__rwFollowPk || '';
+                if (!uname && !pk) return;
+                st.expectedFetched = true;
+                try {
+                  var url = uname
+                    ? '/api/v1/users/web_profile_info/?username=' + encodeURIComponent(uname)
+                    : '/api/v1/users/' + encodeURIComponent(pk) + '/info/';
+                  var res = await fetch(url, { method: 'GET', credentials: 'include', headers: igApiHeaders(), __rwInternal: true });
+                  if (res.status === 429) {
+                    net.rateLimited = true;
+                    net.rateMsg = 'Instagram rate-limited this page (HTTP 429). Wait 2 minutes or tap Open IG page.';
+                    return;
+                  }
+                  if (!res.ok) return;
+                  var json = await res.json();
+                  var pu = (json && json.data && json.data.user) || (json && json.user) || null;
+                  if (pu && typeof pu === 'object') {
+                    var fc = pu.edge_followed_by && typeof pu.edge_followed_by.count === 'number'
+                      ? pu.edge_followed_by.count
+                      : Number(pu.follower_count || 0);
+                    var gc = pu.edge_follow && typeof pu.edge_follow.count === 'number'
+                      ? pu.edge_follow.count
+                      : Number(pu.following_count || 0);
+                    if ((fc > 0 || gc > 0) && window.__rwFollowReportExpected) {
+                      window.__rwFollowReportExpected(fc, gc, true);
+                    }
+                  }
+                } catch (e) {}
               }
               function findOwnUsername(){
                 var links = document.querySelectorAll('a[href^="/"]');
@@ -3531,26 +3725,102 @@ public class MainActivity extends Activity {
               }
               async function fetchNextCursorPage(kind, maxId){
                 var st = window.__rwFollowDomState;
+                var net = window.__rwFollowNet || {};
                 var pk = ck('ds_user_id') || window.__rwFollowPk || '';
-                if (!pk || !maxId || st.cursorBusy) return;
+                if (!pk || st.cursorBusy || st.cursorDone || st.cursorFailed || net.rateLimited) return;
+                if (Date.now() < st.cursorNextAt) return;
+                var cursorKey = maxId ? String(maxId).trim() : '__FIRST__';
+                var attempts = st.cursorAttempts[cursorKey] || 0;
+                if (attempts >= 2 || (maxId && st.cursorSeen[cursorKey] && attempts >= 1)) {
+                  st.cursorFailed = true;
+                  st.cursorErrorMsg = 'Stopped retrying stalled ' + kind + ' page.';
+                  return;
+                }
+                st.cursorAttempts[cursorKey] = attempts + 1;
                 st.cursorBusy = true;
                 try {
-                  var claim = '0';
-                  try { claim = sessionStorage.getItem('www-claim-v2') || '0'; } catch (e) {}
-                  var url = '/api/v1/friendships/' + encodeURIComponent(pk) + '/' + kind + '/?count=24&max_id=' + encodeURIComponent(maxId) + '&search_surface=follow_list_page';
-                  await fetch(url, {
+                  var qs = 'count=' + st.cursorPageSize + '&search_surface=follow_list_page';
+                  if (maxId) qs += '&max_id=' + encodeURIComponent(maxId);
+                  var url = '/api/v1/friendships/' + encodeURIComponent(pk) + '/' + kind + '/?' + qs;
+                  var res = await fetch(url, {
                     method: 'GET',
                     credentials: 'include',
-                    headers: {
-                      'accept': '*/*',
-                      'x-ig-app-id': '936619743392459',
-                      'x-asbd-id': '359341',
-                      'x-ig-www-claim': claim,
-                      'x-requested-with': 'XMLHttpRequest',
-                      'x-csrftoken': ck('csrftoken')
-                    }
+                    headers: igApiHeaders(),
+                    __rwInternal: true
                   });
+                  var newClaim = res.headers && res.headers.get ? res.headers.get('x-ig-set-www-claim') : '';
+                  if (newClaim && newClaim.trim() && newClaim.trim() !== '0' && net.headers) {
+                    net.headers.claim = newClaim.trim();
+                  }
+                  if (res.status === 401) {
+                    st.doneSent = true;
+                    window.RWFollow.reportError('login_required', 'Instagram session expired. Sign in again.');
+                    return;
+                  }
+                  if (res.status === 429) {
+                    net.rateLimited = true;
+                    net.rateMsg = 'Instagram rate-limited this page (HTTP 429). Wait 2 minutes or tap Open IG page.';
+                    return;
+                  }
+                  if (res.status === 400 && st.cursorPageSize > 24) {
+                    st.cursorPageSize = 24;
+                    st.cursorAttempts[cursorKey] = attempts; // allow one retry with smaller count
+                    st.cursorNextAt = Date.now() + 700;
+                    return;
+                  }
+                  if (!res.ok) {
+                    st.cursorFails += 1;
+                    st.cursorNextAt = Date.now() + 1200;
+                    if (st.cursorFails >= 3) {
+                      st.cursorFailed = true;
+                      st.cursorErrorMsg = 'Instagram returned HTTP ' + res.status + ' while loading ' + kind + '.';
+                    }
+                    return;
+                  }
+                  var txt = await res.text();
+                  if (txt.indexOf('Please wait a few minutes') >= 0 || txt.indexOf('"rate_limit"') >= 0) {
+                    net.rateLimited = true;
+                    net.rateMsg = 'Instagram asked to wait a few minutes before loading more.';
+                    return;
+                  }
+                  var json = null;
+                  try { json = JSON.parse(txt); } catch (e) { json = null; }
+                  if (!json || json.status === 'fail' || !Array.isArray(json.users)) {
+                    st.cursorFails += 1;
+                    st.cursorNextAt = Date.now() + 1200;
+                    if (st.cursorFails >= 3) {
+                      st.cursorFailed = true;
+                      st.cursorErrorMsg = 'Instagram stopped returning ' + kind + ' pages.';
+                    }
+                    return;
+                  }
+                  st.cursorFails = 0;
+                  if (maxId) st.cursorSeen[cursorKey] = 1;
+                  if (window.__rwFollowPushUsers) window.__rwFollowPushUsers(kind, json.users);
+                  var nextId = (json.next_max_id !== undefined && json.next_max_id !== null)
+                    ? String(json.next_max_id).trim()
+                    : '';
+                  var repeated = Boolean(nextId && (nextId === String(maxId || '').trim() || st.cursorSeen[nextId]));
+                  var more = Boolean(nextId) && !repeated && json.big_list !== false && json.has_more !== false && json.users.length > 0;
+                  if (kind === 'followers') {
+                    net.followersHasMore = more;
+                    net.followersNextMaxId = more ? nextId : '';
+                  } else {
+                    net.followingHasMore = more;
+                    net.followingNextMaxId = more ? nextId : '';
+                  }
+                  if (!more) {
+                    st.cursorDone = true;
+                  } else {
+                    st.cursorNextAt = Date.now() + 900 + Math.floor(Math.random() * 350);
+                  }
                 } catch (e) {
+                  st.cursorFails += 1;
+                  st.cursorNextAt = Date.now() + 1200;
+                  if (st.cursorFails >= 3) {
+                    st.cursorFailed = true;
+                    st.cursorErrorMsg = 'Network error while loading ' + kind + '.';
+                  }
                 } finally {
                   st.cursorBusy = false;
                 }
@@ -3576,6 +3846,9 @@ public class MainActivity extends Activity {
                   return;
                 }
                 readProfileCounts();
+                if (!st.expectedFetched && st.scrolls >= 1) {
+                  void fetchExpectedCountsIfMissing();
+                }
 
                 var scraped = scrapeDomStrict(phase);
                 var net = window.__rwFollowNet || {};
@@ -3586,7 +3859,7 @@ public class MainActivity extends Activity {
                   if (phase === 'following') st.followingCount = total;
                   else st.followersCount = total;
                   st.noGrowthTicks = 0;
-                } else {
+                } else if (!st.cursorBusy) {
                   st.noGrowthTicks += 1;
                 }
                 if (st.doneSent) return;
@@ -3609,22 +3882,43 @@ public class MainActivity extends Activity {
                 var apiHasMore = phase === 'following' ? net.followingHasMore : net.followersHasMore;
                 var nextMaxId = phase === 'following' ? net.followingNextMaxId : net.followersNextMaxId;
                 var expected = phase === 'following' ? net.expectedFollowing : net.expectedFollowers;
-                console.warn('[FollowDOM] phase=' + phase + ' total=' + total + ' net=' + netTotal + ' expected=' + expected + ' noGrowth=' + st.noGrowthTicks + ' scrolls=' + st.scrolls + ' apiHasMore=' + apiHasMore + ' hasMaxId=' + Boolean(nextMaxId));
+                console.warn('[FollowDOM] phase=' + phase + ' total=' + total + ' net=' + netTotal + ' expected=' + expected + ' noGrowth=' + st.noGrowthTicks + ' scrolls=' + st.scrolls + ' apiHasMore=' + apiHasMore + ' hasMaxId=' + Boolean(nextMaxId) + ' cursorDone=' + st.cursorDone + ' fails=' + st.cursorFails);
 
-                if (apiHasMore === false && total > 0 && st.noGrowthTicks >= 2) {
+                if ((apiHasMore === false || st.cursorDone) && total > 0) {
+                  var apiComplete = expected > 0 ? total >= Math.floor(expected * 0.90) : true;
+                  if (st.cursorDone || st.noGrowthTicks >= 2) {
+                    st.doneSent = true;
+                    window.RWFollow.phaseDone(
+                      phase,
+                      apiComplete,
+                      false,
+                      apiComplete ? '' : 'Instagram returned fewer ' + phase + ' (' + total + ' of ' + expected + ') than shown on your profile.'
+                    );
+                    return;
+                  }
+                }
+                // Drive REST cursor pagination cleanly whenever we have a next_max_id
+                // or after 2 ticks if the page itself hasn't delivered any network data yet.
+                if (!st.cursorDone && !st.cursorFailed && !st.cursorBusy) {
+                  if (nextMaxId) {
+                    void fetchNextCursorPage(phase, nextMaxId);
+                    return;
+                  }
+                  if (netTotal === 0 && st.scrolls >= 2 && apiHasMore !== false) {
+                    void fetchNextCursorPage(phase, '');
+                    return;
+                  }
+                }
+                if (st.cursorFailed && !st.cursorBusy && total > 0 && st.noGrowthTicks >= 4) {
+                  var partialComplete = expected > 0 && total >= Math.floor(expected * 0.92);
                   st.doneSent = true;
-                  window.RWFollow.phaseDone(phase, true, false, '');
+                  window.RWFollow.phaseDone(phase, partialComplete, false, partialComplete ? '' : (st.cursorErrorMsg || 'Could not finish loading ' + phase + '.'));
                   return;
                 }
-                // If scroll stalled while Instagram gave a next_max_id cursor, advance politely.
-                if (st.noGrowthTicks >= 3 && nextMaxId) {
-                  void fetchNextCursorPage(phase, nextMaxId);
-                  return;
-                }
-                if (st.noGrowthTicks >= 9 && (total > 0 || st.scrolls >= 3)) {
-                  var looksComplete = (apiHasMore === false) || (expected > 0 && total >= Math.floor(expected * 0.95));
+                if (!st.cursorBusy && st.noGrowthTicks >= 9 && (total > 0 || st.scrolls >= 3)) {
+                  var looksComplete = (apiHasMore === false) && (expected === 0 || total >= Math.floor(expected * 0.90));
                   st.doneSent = true;
-                  window.RWFollow.phaseDone(phase, looksComplete, false, '');
+                  window.RWFollow.phaseDone(phase, looksComplete, false, looksComplete ? '' : (st.cursorErrorMsg || ''));
                   return;
                 }
                 if (st.scrolls >= 250) {

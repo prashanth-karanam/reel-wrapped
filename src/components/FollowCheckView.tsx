@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, ExternalLink, Globe, RefreshCw, Search, Users } from 'lucide-react';
 import type { AccountVault, FollowUser } from '../types/reel';
-import { buildFollowCheck } from '../lib/followCheck';
+import { buildFollowCheck, evaluateFollowCheckStatus } from '../lib/followCheck';
 
 interface FollowCheckViewProps {
   followers: FollowUser[];
@@ -95,29 +95,13 @@ export function FollowCheckView({
     { key: 'mutuals', label: 'Mutuals', count: result.mutuals.length },
   ];
 
-  const partialReasons: string[] = [];
-  if (!isRefreshing && meta) {
-    const expF = meta.expectedFollowers || 0;
-    const expG = meta.expectedFollowing || 0;
-    const incompleteF =
-      meta.followersComplete === false || (expF > 0 && followers.length < Math.floor(expF * 0.9));
-    const incompleteG =
-      meta.followingComplete === false || (expG > 0 && following.length < Math.floor(expG * 0.9));
-    if (incompleteF) {
-      partialReasons.push(
-        expF > 0
-          ? `followers (${followers.length.toLocaleString()} of ${expF.toLocaleString()})`
-          : `followers (${followers.length.toLocaleString()} loaded)`
-      );
-    }
-    if (incompleteG) {
-      partialReasons.push(
-        expG > 0
-          ? `following (${following.length.toLocaleString()} of ${expG.toLocaleString()})`
-          : `following (${following.length.toLocaleString()} loaded)`
-      );
-    }
-  }
+  const status = evaluateFollowCheckStatus(
+    followers.length,
+    following.length,
+    meta,
+    Boolean(isRefreshing)
+  );
+  const showPreliminaryNote = Boolean(isRefreshing) || status.isIncomplete;
 
   return (
     <div className="space-y-4">
@@ -170,16 +154,25 @@ export function FollowCheckView({
           </p>
         )}
 
-        {partialReasons.length > 0 && (
-          <div className="mt-3 flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+        {isRefreshing && (
+          <div className="mt-3 flex items-start gap-2 text-xs text-sky-900 bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2.5">
+            <RefreshCw className="w-4 h-4 shrink-0 mt-0.5 text-sky-600 animate-spin" />
             <span>
-              Partial list for {partialReasons.join(' and ')}. Some accounts may look one-sided until the full list finishes — tap Refresh or Open IG page to finish loading.
+              Still loading your full followers &amp; following lists. Accounts may temporarily appear one-sided until both lists finish scanning.
             </span>
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap gap-2">
+        {!isRefreshing && status.partialReasons.length > 0 && (
+          <div className="mt-3 flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+            <span>
+              Partial list for {status.partialReasons.join(' and ')}. Some accounts may look like you do not follow them back until the full list finishes — tap Refresh or Open IG page to finish loading.
+            </span>
+          </div>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-2">
           {tabs.map((t) => {
             const active = tab === t.key;
             return (
@@ -195,6 +188,11 @@ export function FollowCheckView({
               </button>
             );
           })}
+          {showPreliminaryNote && tab !== 'mutuals' && (
+            <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-0.5">
+              {isRefreshing ? 'Updating…' : 'Incomplete'}
+            </span>
+          )}
         </div>
 
         <div className="mt-3 relative">
